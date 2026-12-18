@@ -1,0 +1,60 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches-ignore: [main] # main is covered by release.yml, which runs the same checks
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux build dependencies (Slint)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      # Visual review: every page in both themes, from demo data, attached to the run.
+      - name: Render UI screenshots
+        if: runner.os == 'Linux'
+        run: |
+          for theme in dark light; do
+            for page in dashboard ledger budget recurring benchmarks reports settings; do
+              cargo run --locked --quiet -- screenshot --sample --page "$page" --theme "$theme" --out "shots/$theme-$page.png"
+            done
+          done
+          cargo run --locked --quiet -- screenshot --sample --page ledger --open date-picker --out shots/dark-ledger-calendar.png
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: ui-screenshots
+          path: shots/
+
+  # Single required status check for the branch ruleset.
+  ci-ok:
+    if: always()
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.test.result }}" = "success"
