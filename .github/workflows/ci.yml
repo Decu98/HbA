@@ -45,7 +45,7 @@ jobs:
             done
           done
           cargo run --locked --quiet -- screenshot --sample --page ledger --open date-picker --out shots/dark-ledger-calendar.png
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: runner.os == 'Linux'
         with:
           name: ui-screenshots

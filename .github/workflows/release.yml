@@ -70,7 +70,7 @@ jobs:
       - name: Package (Unix)
         if: runner.os != 'Windows'
         run: tar -czf hba-${{ matrix.target }}.tar.gz -C target/${{ matrix.target }}/release hba
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: hba-${{ matrix.target }}
           path: hba-${{ matrix.target }}.*
