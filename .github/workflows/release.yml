@@ -1,7 +1,8 @@
 name: release
 
 # Releases are made only from main (i.e. after a PR is merged). Bump `version` in Cargo.toml in the
-# PR to ship a new version; pushes that keep an already-released version only run the checks.
+# PR to ship a new version; pushes that keep an already-released version stop after the version job.
+# No fmt/clippy/test here: the main ruleset already requires `ci-ok` on an up-to-date branch.
 on:
   push:
     branches: [main]
@@ -35,6 +36,7 @@ jobs:
 
   build:
     needs: version
+    if: needs.version.outputs.exists == 'false'
     strategy:
       fail-fast: true
       matrix:
@@ -49,19 +51,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: release-${{ matrix.target }}
+          cache-on-failure: true
       - name: Linux build dependencies (Slint)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev
-      - name: Checks
-        if: matrix.target != 'x86_64-apple-darwin' # cross-compiled; its tests cannot run on the arm runner
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo test --locked
       - run: cargo build --release --locked --target ${{ matrix.target }}
       # The updater expects `hba-<target>.<zip|tar.gz>` with the binary at the archive root.
       - name: Package (Windows)

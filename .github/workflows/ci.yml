@@ -1,9 +1,9 @@
 name: ci
 
+# Pull requests only: a branch push that is also a PR would otherwise run everything twice.
 on:
   pull_request:
-  push:
-    branches-ignore: [main] # main is covered by release.yml, which runs the same checks
+  workflow_dispatch:
 
 permissions:
   contents: read

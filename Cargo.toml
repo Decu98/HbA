@@ -38,5 +38,6 @@ glass-blur = ["slint/renderer-skia"]
 slint-build = "1.19.1"
 
 [profile.release]
-lto = true
+# Thin LTO: nearly the size/speed of full LTO, but parallel, so release links are several times faster.
+lto = "thin"
 strip = true
