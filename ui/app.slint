@@ -168,6 +168,11 @@ export component AppWindow inherits Window {
     in-out property <string> bill-name;
     in-out property <string> bill-amount;
     in property <int> bill-editing: -1;
+    in-out property <string> bill-count; // number of payments; empty = until cancelled
+    in property <[string]> bill-accounts;
+    in-out property <int> bill-account;
+    in-out property <bool> bill-show-finished;
+    callback bill-refresh();
     callback bill-save();
     callback bill-edit(int);
     callback bill-cancel();
@@ -1059,6 +1064,29 @@ export component AppWindow inherits Window {
                         VerticalLayout {
                             padding: 16px;
                             spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                T {
+                                    text: I18n.t("Scheduled payments");
+                                    font-size: 16px;
+                                    font-weight: 600;
+                                    horizontal-stretch: 1;
+                                }
+                                Muted {
+                                    text: I18n.t("Show finished");
+                                    wrap: no-wrap;
+                                }
+                                Toggle {
+                                    y: (parent.height - self.height) / 2;
+                                    checked <=> root.bill-show-finished;
+                                    accessible-label: I18n.t("Show finished");
+                                    toggled => {
+                                        root.bill-refresh();
+                                    }
+                                }
+                            }
                             if root.bills.length == 0: VerticalLayout {
                                 vertical-stretch: 1;
                                 alignment: center;
@@ -1133,23 +1161,62 @@ export component AppWindow inherits Window {
                                 font-weight: 600;
                             }
                         }
-                        Muted { text: I18n.t("Category"); }
-                        ComboBox {
-                            min-height: 44px;
-                            model: root.bill-kind == 1 ? root.income-names : root.expense-names;
-                            current-index <=> root.bill-cat;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 12px;
+                                Muted { text: I18n.t("Category"); }
+                                ComboBox {
+                                    min-height: 44px;
+                                    model: root.bill-kind == 1 ? root.income-names : root.expense-names;
+                                    current-index <=> root.bill-cat;
+                                }
+                            }
+                            if root.bill-accounts.length > 1: VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 12px;
+                                Muted { text: I18n.t("Account"); }
+                                ComboBox {
+                                    min-height: 44px;
+                                    model: root.bill-accounts;
+                                    current-index <=> root.bill-account;
+                                }
+                            }
                         }
                         Muted { text: I18n.t("Repeats"); }
                         Segmented {
                             items: root.intervals;
                             current <=> root.bill-interval;
                         }
-                        Muted { text: root.bill-editing >= 0 ? I18n.t("Next due date") : I18n.t("First due date"); }
-                        DateField {
-                            year <=> root.bill-y;
-                            month <=> root.bill-m;
-                            day <=> root.bill-d;
-                            label: root.date-label(root.bill-y, root.bill-m, root.bill-d, I18n.revision);
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 12px;
+                                Muted { text: root.bill-editing >= 0 ? I18n.t("Next due date") : I18n.t("First due date"); }
+                                DateField {
+                                    year <=> root.bill-y;
+                                    month <=> root.bill-m;
+                                    day <=> root.bill-d;
+                                    label: root.date-label(root.bill-y, root.bill-m, root.bill-d, I18n.revision);
+                                }
+                            }
+                            VerticalLayout {
+                                width: 120px;
+                                spacing: 12px;
+                                Muted {
+                                    text: root.bill-editing >= 0 ? I18n.t("Payments left") : I18n.t("No. of payments");
+                                    wrap: no-wrap;
+                                }
+                                LineEdit {
+                                    height: 44px;
+                                    text <=> root.bill-count;
+                                    input-type: number;
+                                    placeholder-text: "∞";
+                                    accessible-label: I18n.t("Number of payments; empty = until cancelled");
+                                }
+                            }
                         }
                         HorizontalLayout {
                             spacing: 8px;
