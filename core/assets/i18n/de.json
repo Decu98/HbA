@@ -731,5 +731,9 @@
   "{0} {1}: the category does not match the direction (income or expense).": "{0} {1}: Die Kategorie passt nicht zur Richtung (Einnahme oder Ausgabe).",
   "{0} · shared {1} · private {2}": "{0} · geteilt {1} · privat {2}",
   "{0}: shared expenses {1} + private {2}. Categories below are the whole household.": "{0}: geteilte Ausgaben {1} + privat {2}. Die Kategorien unten gelten für den ganzen Haushalt.",
-  "Delete?": "Löschen?"
+  "Delete?": "Löschen?",
+  "Cash": "Bargeld",
+  "Checking account": "Girokonto",
+  "Credit card": "Kreditkarte",
+  "Investment account": "Depot"
 }

@@ -357,8 +357,8 @@
   "Account deleted.": "Рахунок видалено.",
   "Account reopened.": "Рахунок знову відкрито.",
   "Account saved.": "Рахунок збережено.",
-  "Accounts": "Рахунки",
-  "Accounts & net worth": "Рахунки й чисті активи",
+  "Accounts": "Банківські рахунки",
+  "Accounts & net worth": "Банківські рахунки й чисті активи",
   "Add": "Додати",
   "Add a loan to see its schedule, interest and payoff date.": "Додайте кредит, щоб побачити графік, відсотки й дату погашення.",
   "Add a person": "Додати особу",
@@ -731,5 +731,9 @@
   "{0} {1}: the category does not match the direction (income or expense).": "{0} {1}: категорія не відповідає напрямку (дохід чи витрата).",
   "{0} · shared {1} · private {2}": "{0} · спільні {1} · особисті {2}",
   "{0}: shared expenses {1} + private {2}. Categories below are the whole household.": "{0}: спільні витрати {1} + особисті {2}. Категорії нижче стосуються всього домогосподарства.",
-  "Delete?": "Видалити?"
+  "Delete?": "Видалити?",
+  "Cash": "Готівка",
+  "Checking account": "Поточний рахунок",
+  "Credit card": "Кредитна картка",
+  "Investment account": "Інвестиційний рахунок"
 }

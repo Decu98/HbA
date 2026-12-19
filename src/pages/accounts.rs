@@ -16,15 +16,15 @@ thread_local! {
     static IDS: RefCell<(Vec<i64>, Vec<i64>)> = RefCell::default();
 }
 
-/// English label of an account kind (translate with `tr`).
-pub fn kind_label(kind: &str) -> &'static str {
+/// Translated label of an account kind (literal `tr` calls, so the catalog test sees them).
+pub fn kind_label(kind: &str) -> String {
     match kind {
-        "checking" => "Checking account",
-        "savings" => "Savings account",
-        "cash" => "Cash",
-        "credit" => "Credit card",
-        "investment" => "Investment account",
-        _ => "Other",
+        "checking" => tr("Checking account"),
+        "savings" => tr("Savings account"),
+        "cash" => tr("Cash"),
+        "credit" => tr("Credit card"),
+        "investment" => tr("Investment account"),
+        _ => tr("Other"),
     }
 }
 
@@ -219,8 +219,7 @@ pub fn refresh(ui: &AppWindow, app: &mut App, today: Date) -> Result<()> {
     d.set_rows(model(
         list.iter()
             .map(|a| {
-                let mut detail =
-                    format!("{} · {}", tr(kind_label(&a.kind)), member_name(a.owner_id));
+                let mut detail = format!("{} · {}", kind_label(&a.kind), member_name(a.owner_id));
                 if !a.currency.is_empty() {
                     detail = format!("{detail} · {}", a.currency);
                 }
@@ -241,7 +240,7 @@ pub fn refresh(ui: &AppWindow, app: &mut App, today: Date) -> Result<()> {
             })
             .collect(),
     ));
-    d.set_kind_names(strings(accounts::KINDS.iter().map(|k| tr(kind_label(k)))));
+    d.set_kind_names(strings(accounts::KINDS.iter().map(|k| kind_label(k))));
     d.set_currency_names(strings(
         std::iter::once(currency::base(&app.conn)?)
             .chain(currency::COMMON.iter().map(|c| c.to_string())),
