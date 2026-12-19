@@ -3,14 +3,14 @@
 //! Limits: the software renderer draws no backdrop blur, so glass looks translucent but not blurred.
 
 use crate::{build_ui, Prefs};
-use anyhow::{anyhow, bail, Context, Result};
+use hba::err::{bail, error, Context, Result};
 use hba::{db, i18n};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter, WindowEvent};
 use slint::ComponentHandle;
 use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
-pub const USAGE: &str = "usage: hba screenshot --out FILE.png [--page dashboard|ledger|budget|recurring|benchmarks|reports|settings] \
+pub const USAGE: &str = "usage: hba screenshot --out FILE.png [--page dashboard|ledger|budget|recurring|benchmarks|reports|goals|categories|settings] \
 [--theme dark|light] [--lang en|pl|de|es|fr|uk] [--glass on|off] [--strength 0-100] [--size 1320x860] \
 [--scale 1.0] [--open date-picker] [--sample]";
 
@@ -21,6 +21,8 @@ pub const PAGES: &[&str] = &[
     "recurring",
     "benchmarks",
     "reports",
+    "goals",
+    "categories",
     "settings",
 ];
 
@@ -141,7 +143,7 @@ fn render(o: &Options) -> Result<()> {
         prefs.theme = theme;
     }
     if let Some(lang) = &o.lang {
-        anyhow::ensure!(
+        hba::ensure!(
             i18n::LANGUAGES.iter().any(|(c, _)| c == lang),
             "unknown language '{lang}'"
         );
@@ -160,7 +162,7 @@ fn render(o: &Options) -> Result<()> {
         window: window.clone(),
         clock: clock.clone(),
     }))
-    .map_err(|e| anyhow!("cannot start the headless renderer: {e:?}"))?;
+    .map_err(|e| error!("cannot start the headless renderer: {e:?}"))?;
 
     let (ui, _app, _watcher) = build_ui(conn, &prefs)?;
     ui.set_page(o.page.as_str().into());
@@ -191,13 +193,9 @@ fn render(o: &Options) -> Result<()> {
     if let Some(dir) = o.out.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    let file =
-        std::fs::File::create(&o.out).with_context(|| format!("writing {}", o.out.display()))?;
-    let mut png = png::Encoder::new(std::io::BufWriter::new(file), pw, ph);
-    png.set_color(png::ColorType::Rgb);
-    png.set_depth(png::BitDepth::Eight);
     let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
-    png.write_header()?.write_image_data(&bytes)?;
+    std::fs::write(&o.out, hba::codec::png_rgb(pw, ph, &bytes))
+        .with_context(|| format!("writing {}", o.out.display()))?;
     println!("{} {pw}x{ph}", o.out.display());
     Ok(())
 }

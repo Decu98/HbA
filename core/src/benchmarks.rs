@@ -1,10 +1,10 @@
 //! Benchmarks: compares the user's spending structure with official statistics (GUS, BLS, Eurostat).
 
-use anyhow::Result;
+use crate::dates::Date;
+use crate::err::Result;
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use time::Date;
 
 #[derive(Debug, Deserialize)]
 pub struct Region {
@@ -32,9 +32,14 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("other", "Other"),
 ];
 
+/// Embedded typical household spending structure per region, as % of total consumption
+/// expenditure; each region's shares sum to ~100 (rounding). Groups are mapped from COICOP (PL, EU)
+/// and BLS CE (US) main groups:
+///   housing = housing, water, energy + furnishings/household equipment
+///   other   = alcohol, tobacco, personal care, miscellaneous, gifts/contributions
 pub fn regions() -> BTreeMap<String, Region> {
-    toml::from_str(include_str!("../assets/benchmarks.toml"))
-        .expect("embedded benchmarks.toml is valid (checked by tests)")
+    serde_json::from_str(include_str!("../assets/benchmarks.json"))
+        .expect("embedded benchmarks.json is valid (checked by tests)")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -105,7 +110,7 @@ pub fn monthly_average(conn: &Connection, from: Date, to: Date) -> Result<Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::macros::date;
+    use crate::dates::ymd;
 
     #[test]
     fn embedded_regions_are_complete() {
@@ -128,7 +133,7 @@ mod tests {
         let conn = crate::db::open_in_memory().unwrap();
         let cats = crate::db::categories(&conn).unwrap();
         let id = |grp: &str| cats.iter().find(|c| c.group == grp).unwrap().id;
-        let d = date!(2026 - 05 - 01);
+        let d = ymd(2026, 5, 1);
         crate::ledger::add(&conn, d, 75_00, id("food"), "").unwrap();
         crate::ledger::add(&conn, d, 25_00, id("insurance"), "").unwrap();
         crate::ledger::add(&conn, d, 500_00, id("savings"), "").unwrap();
@@ -147,10 +152,10 @@ mod tests {
         let conn = crate::db::open_in_memory().unwrap();
         let cats = crate::db::categories(&conn).unwrap();
         let id = |name: &str| cats.iter().find(|c| c.name == name).unwrap().id;
-        let today = date!(2026 - 12 - 18);
+        let today = ymd(2026, 12, 18);
         crate::ledger::add(
             &conn,
-            date!(2026 - 12 - 01),
+            ymd(2026, 12, 1),
             5000_00,
             id("Savings & investments"),
             "",
@@ -158,23 +163,16 @@ mod tests {
         .unwrap();
         crate::ledger::add(
             &conn,
-            date!(2026 - 12 - 31),
+            ymd(2026, 12, 31),
             2830_00,
             id("Food & groceries"),
             "",
         )
         .unwrap();
-        crate::ledger::add(
-            &conn,
-            date!(2026 - 12 - 10),
-            720_00,
-            id("Rent / mortgage"),
-            "",
-        )
-        .unwrap();
-        crate::ledger::add(&conn, date!(2025 - 12 - 31), 999_00, id("Clothing"), "").unwrap(); // outside
+        crate::ledger::add(&conn, ymd(2026, 12, 10), 720_00, id("Rent / mortgage"), "").unwrap();
+        crate::ledger::add(&conn, ymd(2025, 12, 31), 999_00, id("Clothing"), "").unwrap(); // outside
         let (from, to) = window(today);
-        assert_eq!((from, to), (date!(2026 - 01 - 01), date!(2026 - 12 - 31)));
+        assert_eq!((from, to), (ymd(2026, 1, 1), ymd(2026, 12, 31)));
         let regions = regions();
         let rows = compare(&conn, &regions["PL"], from, to).unwrap();
         let food = rows.iter().find(|r| r.group == "food").unwrap().user_pct;
@@ -184,7 +182,7 @@ mod tests {
         );
         assert_eq!(monthly_average(&conn, from, to).unwrap(), Some(3550_00));
         assert_eq!(
-            monthly_average(&conn, date!(2020 - 01 - 01), date!(2020 - 12 - 31)).unwrap(),
+            monthly_average(&conn, ymd(2020, 1, 1), ymd(2020, 12, 31)).unwrap(),
             None
         );
     }

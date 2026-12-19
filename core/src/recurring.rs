@@ -3,10 +3,10 @@
 //! The n-th due date is always computed from `start_date` (not from the previous due date), so a
 //! bill starting on the 31st stays on month-end instead of drifting to the 28th after February.
 
+use crate::dates::Date;
+use crate::err::{bail, ensure, Result};
 use crate::i18n::tr;
-use anyhow::{bail, ensure, Result};
 use rusqlite::{params, Connection};
-use time::{Date, Duration};
 
 pub const INTERVALS: &[&str] = &["monthly", "weekly", "quarterly", "yearly"];
 
@@ -25,7 +25,7 @@ pub struct Item {
 pub fn due_date(start: Date, interval: &str, n: i64) -> Result<Date> {
     let n32 = i32::try_from(n)?;
     Ok(match interval {
-        "weekly" => start + Duration::weeks(n),
+        "weekly" => start.plus_days(7 * n),
         "monthly" => crate::dates::add_months(start, n32),
         "quarterly" => crate::dates::add_months(start, n32 * 3),
         "yearly" => crate::dates::add_months(start, n32 * 12),
@@ -99,10 +99,12 @@ pub fn monthly_equivalent(amount: i64, interval: &str) -> i64 {
 
 /// All schedules, soonest due first.
 pub fn list(conn: &Connection) -> Result<Vec<Item>> {
-    let mut stmt = conn.prepare(
-        "SELECT r.id, r.name, r.amount, c.id, c.name, c.grp, c.kind = 'income', r.interval, r.start_date, r.posted
-         FROM recurring r JOIN categories c ON c.id = r.category_id",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT r.id, r.name, r.amount, c.id, {}, c.grp, c.kind = 'income', r.interval, r.start_date, r.posted
+         FROM recurring r JOIN categories c ON c.id = r.category_id
+              LEFT JOIN categories p ON p.id = c.parent_id",
+        crate::db::PATH_SQL
+    ))?;
     let rows = stmt
         .query_map([], |r| {
             Ok((
@@ -180,19 +182,19 @@ pub fn post_due(conn: &Connection, today: Date) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::macros::date;
+    use crate::dates::ymd;
 
     #[test]
     fn due_dates_do_not_drift() {
-        let s = date!(2024 - 01 - 31);
-        assert_eq!(due_date(s, "monthly", 1).unwrap(), date!(2024 - 02 - 29));
-        assert_eq!(due_date(s, "monthly", 2).unwrap(), date!(2024 - 03 - 31));
-        assert_eq!(due_date(s, "quarterly", 1).unwrap(), date!(2024 - 04 - 30));
+        let s = ymd(2024, 1, 31);
+        assert_eq!(due_date(s, "monthly", 1).unwrap(), ymd(2024, 2, 29));
+        assert_eq!(due_date(s, "monthly", 2).unwrap(), ymd(2024, 3, 31));
+        assert_eq!(due_date(s, "quarterly", 1).unwrap(), ymd(2024, 4, 30));
         assert_eq!(
-            due_date(date!(2024 - 02 - 29), "yearly", 1).unwrap(),
-            date!(2025 - 02 - 28)
+            due_date(ymd(2024, 2, 29), "yearly", 1).unwrap(),
+            ymd(2025, 2, 28)
         );
-        assert_eq!(due_date(s, "weekly", 1).unwrap(), date!(2024 - 02 - 07));
+        assert_eq!(due_date(s, "weekly", 1).unwrap(), ymd(2024, 2, 7));
         assert!(due_date(s, "daily", 1).is_err());
     }
 
@@ -204,25 +206,15 @@ mod tests {
             .into_iter()
             .find(|c| c.name == "Electricity")
             .unwrap();
-        add(
-            &conn,
-            "Power",
-            150_00,
-            cat.id,
-            "monthly",
-            date!(2026 - 01 - 10),
-        )
-        .unwrap();
-        assert_eq!(post_due(&conn, date!(2026 - 03 - 10)).unwrap(), 3);
-        assert_eq!(post_due(&conn, date!(2026 - 03 - 10)).unwrap(), 0);
+        add(&conn, "Power", 150_00, cat.id, "monthly", ymd(2026, 1, 10)).unwrap();
+        assert_eq!(post_due(&conn, ymd(2026, 3, 10)).unwrap(), 3);
+        assert_eq!(post_due(&conn, ymd(2026, 3, 10)).unwrap(), 0);
         let items = list(&conn).unwrap();
-        assert_eq!(items[0].next_due, date!(2026 - 04 - 10));
-        let (_, spent) =
-            crate::ledger::totals(&conn, date!(2026 - 01 - 01), date!(2026 - 12 - 31)).unwrap();
+        assert_eq!(items[0].next_due, ymd(2026, 4, 10));
+        let (_, spent) = crate::ledger::totals(&conn, ymd(2026, 1, 1), ymd(2026, 12, 31)).unwrap();
         assert_eq!(spent, 450_00);
         delete(&conn, items[0].id).unwrap();
-        let (_, spent) =
-            crate::ledger::totals(&conn, date!(2026 - 01 - 01), date!(2026 - 12 - 31)).unwrap();
+        let (_, spent) = crate::ledger::totals(&conn, ymd(2026, 1, 1), ymd(2026, 12, 31)).unwrap();
         assert_eq!(spent, 450_00, "deleting a schedule keeps posted entries");
     }
 
@@ -232,18 +224,10 @@ mod tests {
         let cats = crate::db::categories(&conn).unwrap();
         let power = cats.iter().find(|c| c.name == "Electricity").unwrap().id;
         let gas = cats.iter().find(|c| c.name == "Gas & heating").unwrap().id;
-        add(
-            &conn,
-            "Power",
-            100_00,
-            power,
-            "monthly",
-            date!(2026 - 01 - 10),
-        )
-        .unwrap();
-        post_due(&conn, date!(2026 - 03 - 15)).unwrap(); // Jan, Feb, Mar posted
+        add(&conn, "Power", 100_00, power, "monthly", ymd(2026, 1, 10)).unwrap();
+        post_due(&conn, ymd(2026, 3, 15)).unwrap(); // Jan, Feb, Mar posted
         let item = list(&conn).unwrap().remove(0);
-        assert_eq!(item.next_due, date!(2026 - 04 - 10));
+        assert_eq!(item.next_due, ymd(2026, 4, 10));
         update(
             &conn,
             item.id,
@@ -255,7 +239,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            post_due(&conn, date!(2026 - 03 - 15)).unwrap(),
+            post_due(&conn, ymd(2026, 3, 15)).unwrap(),
             0,
             "nothing re-posted"
         );
@@ -267,13 +251,9 @@ mod tests {
                 item.category_id,
                 item.next_due
             ),
-            ("Gas", 150_00, gas, date!(2026 - 04 - 10))
+            ("Gas", 150_00, gas, ymd(2026, 4, 10))
         );
-        assert_eq!(
-            post_due(&conn, date!(2026 - 07 - 10)).unwrap(),
-            2,
-            "Apr and Jul"
-        );
+        assert_eq!(post_due(&conn, ymd(2026, 7, 10)).unwrap(), 2, "Apr and Jul");
         assert!(update(&conn, 999, "x", 1, gas, "monthly", item.next_due).is_err());
         assert_eq!(monthly_equivalent(1200_00, "yearly"), 100_00);
         assert_eq!(monthly_equivalent(12_00, "weekly"), 52_00);

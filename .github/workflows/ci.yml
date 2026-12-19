@@ -1,9 +1,12 @@
 name: ci
 
+# Pull requests, plus pushes to main: the main run only refreshes the shared caches that every PR
+# starts from (GitHub lets PRs read main's caches, not each other's).
 on:
   pull_request:
   push:
-    branches-ignore: [main] # main is covered by release.yml, which runs the same checks
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,47 +17,116 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # No debug info in CI: smaller objects and caches, faster compiles and links.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
+# Runners ship with stable Rust, clippy and rustfmt, so no toolchain setup step.
 jobs:
-  test:
-    name: test (${{ matrix.os }})
+  # What changed: docs-only PRs skip everything; screenshots only when the app or UI changed.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+      ui: ${{ steps.diff.outputs.ui }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"; echo "ui=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          files=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          echo "code=$(grep -qvE '(\.md|^LICENSE)$' <<<"$files" && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "ui=$(grep -qE '^(ui/|src/)' <<<"$files" && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  # The core (all the logic, no GUI): about 15 s from a cold cache, so it runs on every OS and
+  # covers the Windows/macOS-specific code (dates, locale, updater).
+  core:
+    name: core (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - run: cargo clippy -p hba-core --all-targets --locked -- -D warnings
+      - run: cargo test -p hba-core --locked
+
+  # The desktop app: lint-compile only (no codegen, no link). The cached UI crate is reused
+  # whenever ui/ is unchanged (see .github/restore-mtime.sh).
+  app:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-workspace-crates: true
+          # Only main writes caches: per-PR caches would overflow the 10 GB limit and evict it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: bash .github/restore-mtime.sh restore
       - name: Linux build dependencies (Slint)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
-      # Visual review: every page in both themes, from demo data, attached to the run.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - run: cargo clippy -p hba --all-targets --locked -- -D warnings
+      - if: github.ref == 'refs/heads/main'
+        run: bash .github/restore-mtime.sh record
+
+  # Visual review, not a required check: the app's tests plus every page in both themes from demo
+  # data, attached to the run. Only when the app or UI changed.
+  screenshots:
+    needs: changes
+    if: needs.changes.outputs.ui == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: bash .github/restore-mtime.sh restore
+      - name: Linux build dependencies (Slint)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - run: cargo test -p hba --locked
       - name: Render UI screenshots
-        if: runner.os == 'Linux'
         run: |
+          cargo build -p hba --locked --quiet
+          mkdir -p shots
           for theme in dark light; do
-            for page in dashboard ledger budget recurring benchmarks reports settings; do
-              cargo run --locked --quiet -- screenshot --sample --page "$page" --theme "$theme" --out "shots/$theme-$page.png"
+            for page in dashboard ledger budget recurring benchmarks reports goals categories settings; do
+              echo "--page $page --theme $theme --out shots/$theme-$page.png"
             done
-          done
-          cargo run --locked --quiet -- screenshot --sample --page ledger --open date-picker --out shots/dark-ledger-calendar.png
+          done | xargs -P 4 -L 1 target/debug/hba screenshot --sample
+          target/debug/hba screenshot --sample --page ledger --open date-picker --out shots/dark-ledger-calendar.png
       - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux'
         with:
           name: ui-screenshots
           path: shots/
+      - if: github.ref == 'refs/heads/main'
+        run: bash .github/restore-mtime.sh record
 
   # Single required status check for the branch ruleset.
   ci-ok:
     if: always()
-    needs: test
+    needs: [changes, core, app]
     runs-on: ubuntu-latest
     steps:
-      - run: test "${{ needs.test.result }}" = "success"
+      - run: |
+          test "${{ needs.changes.result }}" = "success"
+          for r in "${{ needs.core.result }}" "${{ needs.app.result }}"; do
+            test "$r" = "success" -o "$r" = "skipped"
+          done

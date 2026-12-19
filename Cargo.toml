@@ -1,6 +1,6 @@
 [package]
 name = "hba"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 description = "HbA - Home Budget Assistant: modular home budget app"
 repository = "https://github.com/Decu98/HbA"
@@ -9,34 +9,45 @@ repository = "https://github.com/Decu98/HbA"
 name = "hba"
 path = "src/main.rs"
 
-[lib]
-name = "hba"
-path = "src/lib.rs"
-
 [dependencies]
-anyhow = "1.0.105"
-base64 = "0.23.1"
-csv = "1.4.0"
-directories = "6.0.0"
-png = "0.18.1"
+hba-core = { path = "core" }
+hba-ui = { path = "ui" }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
-self_update = { version = "1.4.0", default-features = false, features = ["github", "ureq", "rustls", "archive-zip", "archive-tar", "compression-tar-gz", "compression-zip-deflate", "checksums"] }
-serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 slint = "1.19.1"
-sys-locale = "0.3.2"
-time = { version = "0.3.55", features = ["macros", "formatting", "parsing", "local-offset"] }
-toml = "1.2.3"
+
+# This package is the desktop app; core/ is the UI-free logic, ui/ the generated Slint UI.
+[workspace]
+members = ["core", "ui"]
+
+[workspace.package]
+# The release version, shared by every crate (the release workflow reads this line).
+version = "0.1.0"
 
 [features]
 default = ["glass-blur"]
 # Real backdrop blur for the liquid-glass UI needs Slint's Skia renderer. On Windows its prebuilt
 # binaries need MSVC 14.43+ (VS 2022 17.13+). Without it the glass is translucent but not blurred.
 glass-blur = ["slint/renderer-skia"]
+# UI work: `cargo run --features live-preview` reloads ui/*.slint on save, no recompile.
+live-preview = ["hba-ui/live-preview"]
 
-[build-dependencies]
-slint-build = "1.19.1"
+[profile.dev]
+# Line numbers in backtraces, but no full debug info: smaller objects, faster builds and links.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.package.hba-ui]
+debug = false
+
+# The Slint compiler runs on every UI change: optimised it turns app.slint into Rust in <1 s, not 4 s.
+[profile.dev.package.i-slint-compiler]
+opt-level = 3
 
 [profile.release]
-lto = true
+# No LTO: measured, thin LTO made a release rebuild take 78 s instead of 6 s, the binary 2 MB
+# *bigger* and rendering no faster.
+lto = "off"
 strip = true

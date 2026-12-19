@@ -1,10 +1,10 @@
 //! Reports: built-in and user-defined (saved) aggregations, with CSV export.
 
-use anyhow::{Context, Result};
+use crate::dates::Date;
+use crate::err::{Context, Result};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use time::Date;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum GroupBy {
@@ -55,7 +55,7 @@ pub fn run(conn: &Connection, spec: &Spec) -> Result<Vec<Row>> {
         GroupBy::Day => "t.date",
         GroupBy::Week => "strftime('%Y-W%W', t.date)",
         GroupBy::Month => "substr(t.date, 1, 7)",
-        GroupBy::Category => "c.name",
+        GroupBy::Category => crate::db::PATH_SQL,
     };
     let kind = match spec.kind {
         Kind::All => "",
@@ -67,8 +67,10 @@ pub fn run(conn: &Connection, spec: &Spec) -> Result<Vec<Row>> {
                 COALESCE(SUM(CASE WHEN c.kind = 'income' THEN t.amount END), 0),
                 COALESCE(SUM(CASE WHEN c.kind = 'expense' THEN t.amount END), 0)
          FROM transactions t JOIN categories c ON c.id = t.category_id
+              LEFT JOIN categories p ON p.id = c.parent_id
          WHERE t.date BETWEEN ?1 AND ?2 {kind}
-           AND (?3 = '[]' OR c.id IN (SELECT value FROM json_each(?3)))
+           AND (?3 = '[]' OR c.id IN (SELECT value FROM json_each(?3))
+                OR c.parent_id IN (SELECT value FROM json_each(?3)))
          GROUP BY k ORDER BY {}",
         if spec.group_by == GroupBy::Category {
             "3 DESC, 2 DESC"
@@ -91,7 +93,7 @@ pub fn run(conn: &Connection, spec: &Spec) -> Result<Vec<Row>> {
 /// Built-in reports relative to `today`.
 pub fn builtin(today: Date) -> Vec<(&'static str, Spec)> {
     let (month_start, month_end) = crate::dates::month_bounds(today);
-    let year_start = today.replace_ordinal(1).expect("day 1 exists");
+    let year_start = crate::dates::year_start(today);
     let last_12 = crate::dates::add_months(month_start, -11);
     let s = |from: Date, to: Date, kind, group_by| Spec {
         from: crate::dates::fmt(from),
@@ -121,7 +123,7 @@ pub fn builtin(today: Date) -> Vec<(&'static str, Spec)> {
 }
 
 pub fn save(conn: &Connection, name: &str, spec: &Spec) -> Result<()> {
-    anyhow::ensure!(
+    crate::ensure!(
         !name.trim().is_empty(),
         crate::i18n::tr("Report name is required.")
     );
@@ -151,40 +153,48 @@ pub fn saved(conn: &Connection) -> Result<Vec<(String, Spec)>> {
     Ok(out)
 }
 
+/// One RFC 4180 field: quoted only when it contains a comma, quote or line break.
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
 pub fn export_csv(rows: &[Row], path: &Path) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut w =
-        csv::Writer::from_path(path).with_context(|| format!("writing {}", path.display()))?;
-    w.write_record(["group", "income", "expense", "net"])?;
+    let amount = |v: i64| crate::money::format(v).replace(' ', "");
+    let mut out = String::from("group,income,expense,net\r\n");
     for r in rows {
-        w.write_record([
-            r.key.clone(),
-            crate::money::format(r.income).replace(' ', ""),
-            crate::money::format(r.expense).replace(' ', ""),
-            crate::money::format(r.income - r.expense).replace(' ', ""),
-        ])?;
+        let fields = [
+            csv_field(&r.key),
+            amount(r.income),
+            amount(r.expense),
+            amount(r.income - r.expense),
+        ];
+        out.push_str(&fields.join(","));
+        out.push_str("\r\n");
     }
-    w.flush()?;
-    Ok(())
+    std::fs::write(path, out).with_context(|| format!("writing {}", path.display()))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::macros::date;
+    use crate::dates::ymd;
 
     fn fixture() -> (Connection, Vec<crate::db::Category>) {
         let conn = crate::db::open_in_memory().unwrap();
         let cats = crate::db::categories(&conn).unwrap();
         let id = |n: &str| cats.iter().find(|c| c.name == n).unwrap().id;
         for (d, amt, cat) in [
-            (date!(2026 - 01 - 05), 5000_00, "Salary"),
-            (date!(2026 - 01 - 06), 300_00, "Food & groceries"),
-            (date!(2026 - 01 - 20), 1500_00, "Rent / mortgage"),
-            (date!(2026 - 02 - 05), 5000_00, "Salary"),
-            (date!(2026 - 02 - 07), 200_00, "Food & groceries"),
+            (ymd(2026, 1, 5), 5000_00, "Salary"),
+            (ymd(2026, 1, 6), 300_00, "Food & groceries"),
+            (ymd(2026, 1, 20), 1500_00, "Rent / mortgage"),
+            (ymd(2026, 2, 5), 5000_00, "Salary"),
+            (ymd(2026, 2, 7), 200_00, "Food & groceries"),
         ] {
             crate::ledger::add(&conn, d, amt, id(cat), "").unwrap();
         }
@@ -259,6 +269,9 @@ mod tests {
         assert!(text.contains("2026-01,5000.00,1800.00,3200.00"), "{text}");
         delete(&conn, "Mine").unwrap();
         assert!(saved(&conn).unwrap().is_empty());
-        assert_eq!(builtin(date!(2026 - 12 - 18)).len(), 4);
+        assert_eq!(builtin(ymd(2026, 12, 18)).len(), 4);
+        assert_eq!(csv_field("Rent, flat"), "\"Rent, flat\"");
+        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_field("plain"), "plain");
     }
 }
