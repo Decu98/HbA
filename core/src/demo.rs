@@ -134,9 +134,127 @@ fn seed_accounts(_conn: &Connection, _today: Date) -> Result<()> {
     Ok(())
 }
 
-/// Sample data for the Import page (screenshots, `--sample`).
-fn seed_import(_conn: &Connection, _today: Date) -> Result<()> {
+/// Sample data for the Import page (screenshots, `--sample`): two rules and an mBank-style CSV in
+/// `<data dir>/import-samples/` whose rows show every preview status (new, duplicate, possible
+/// duplicate, transfer). The file is only written for an on-disk database, never in tests.
+fn seed_import(conn: &Connection, today: Date) -> Result<()> {
+    use crate::{import, rules, statement};
+    let cats = db::categories(conn)?;
+    let id = |name: &str| cats.iter().find(|c| c.name == name).map(|c| c.id);
+    let rule = |pattern: &str, cat: &str, rename: Option<&str>| rules::Rule {
+        id: 0,
+        position: 0,
+        field: "payee".into(),
+        op: "contains".into(),
+        pattern: pattern.into(),
+        category_id: id(cat),
+        set_payee: rename.map(Into::into),
+    };
+    rules::add(
+        conn,
+        &rule("biedronka", "Food & groceries", Some("Biedronka")),
+    )?;
+    rules::add(conn, &rule("orlen", "Transport & fuel", Some("Orlen")))?;
+
+    let csv = import_sample_csv(today);
+    let rows = statement::parse(csv.as_bytes(), statement::Preset::Auto)?;
+
+    // Rossmann was imported before (duplicate); the pharmacy was typed in by hand (possible).
+    let other = id("Other expenses").context("category Other expenses")?;
+    let health = id("Health & pharmacy").unwrap_or(other);
+    let rossmann = rows.iter().find(|r| r.payee.contains("ROSSMANN"));
+    if let Some(r) = rossmann {
+        let posting = ledger::Posting {
+            payee: "Rossmann".into(),
+            import_id: Some(import::import_id(db::DEFAULT_ACCOUNT, r, 1)),
+            ..ledger::Posting::new(r.date, -r.amount, other, &r.description)
+        };
+        ledger::add_posting(conn, &posting)?;
+    }
+    ledger::add(conn, today.plus_days(-5), 38_50, health, "Pharmacy")?;
+    // The other side of the own transfer, on a savings account.
+    let savings: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM accounts WHERE id != ?1 ORDER BY id LIMIT 1",
+            [db::DEFAULT_ACCOUNT],
+            |r| r.get(0),
+        )
+        .ok();
+    let savings = match savings {
+        Some(s) => s,
+        None => crate::accounts::add(conn, "Savings account", "savings", 0, None)?,
+    };
+    if let Some(income) = id("Other income") {
+        let posting = ledger::Posting {
+            account_id: savings,
+            ..ledger::Posting::new(today.plus_days(-3), 1_500_00, income, "Own transfer")
+        };
+        ledger::add_posting(conn, &posting)?;
+    }
+
+    if let Some(dir) = conn.path().filter(|p| !p.is_empty()).and_then(|p| {
+        std::path::Path::new(p)
+            .parent()
+            .map(|d| d.join("import-samples"))
+    }) {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("mbank-statement.csv"), csv)?;
+    }
     Ok(())
+}
+
+/// An mBank-style statement of the last nine days (see `seed_import`).
+fn import_sample_csv(today: Date) -> String {
+    let day = |back: i64| dates::fmt(today.plus_days(-back));
+    let lines = [
+        (
+            1,
+            "ZAKUP PRZY UŻYCIU KARTY",
+            "",
+            "JMP S.A. BIEDRONKA 4127",
+            "-87,42",
+        ),
+        (
+            2,
+            "ZAKUP PRZY UŻYCIU KARTY",
+            "",
+            "PKN ORLEN STACJA 812",
+            "-251,30",
+        ),
+        (3, "PRZELEW WŁASNY", "Oszczędności", "", "-1 500,00"),
+        (4, "ZAKUP PRZY UŻYCIU KARTY", "", "ROSSMANN 233", "-64,99"),
+        (
+            5,
+            "PRZELEW ZEWNĘTRZNY PRZYCHODZĄCY",
+            "Zwrot za bilety",
+            "ANNA NOWAK",
+            "120,00",
+        ),
+        (6, "ZAKUP PRZY UŻYCIU KARTY", "", "APTEKA GEMINI", "-38,50"),
+        (7, "PŁATNOŚĆ BLIK", "Zamówienie 5521", "ALLEGRO", "-149,00"),
+        (
+            8,
+            "ZAKUP PRZY UŻYCIU KARTY",
+            "",
+            "JMP S.A. BIEDRONKA 4127",
+            "-212,15",
+        ),
+        (
+            9,
+            "ZAKUP PRZY UŻYCIU KARTY",
+            "",
+            "KAWIARNIA SAMO DOBRO",
+            "-21,00",
+        ),
+    ];
+    let mut csv = String::from(
+        "mBank S.A. Bankowość Detaliczna;\n;\n#Data operacji;#Data waluty;#Opis operacji;#Tytuł;#Nadawca/Odbiorca;#Numer konta;#Kwota;#Saldo po operacji;\n",
+    );
+    for (back, kind, title, payee, amount) in lines {
+        let d = day(back);
+        csv += &format!("{d};{d};\"{kind}\";\"{title}\";\"{payee}\";'';{amount};;\n");
+    }
+    csv
 }
 
 /// Sample data for the Household page (screenshots, `--sample`).
@@ -264,5 +382,25 @@ mod tests {
         assert_eq!(balances.len(), 2);
         assert_eq!(balances.iter().map(|b| b.1).sum::<i64>(), 0);
         assert_eq!(crate::household::list_settlements(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn import_sample_shows_every_status() {
+        use crate::import::{preview, Status};
+        let conn = db::open_in_memory().unwrap();
+        let today = ymd(2026, 12, 18);
+        seed(&conn, today).unwrap();
+        let rows = crate::statement::parse(
+            import_sample_csv(today).as_bytes(),
+            crate::statement::Preset::Auto,
+        )
+        .unwrap();
+        let p = preview(&conn, db::DEFAULT_ACCOUNT, rows).unwrap();
+        let has = |f: fn(&Status) -> bool| p.iter().any(|r| f(&r.status));
+        assert!(has(|s| *s == Status::New));
+        assert!(has(|s| *s == Status::Duplicate));
+        assert!(has(|s| matches!(s, Status::Possible(_))));
+        assert!(has(|s| matches!(s, Status::Transfer(_))));
+        assert_eq!(p[0].payee, "Biedronka", "rule renames the payee");
     }
 }
