@@ -230,8 +230,22 @@ mod tests {
             let part = &source[at + marker.len()..];
             // rustfmt may put the literal on the next line: `tr(\n    "…")`.
             if let Some(rest) = part.trim_start().strip_prefix('"') {
-                if let Some(end) = rest.find('"') {
-                    out.insert(rest[..end].to_string());
+                // Skip escaped quotes: the runtime key is the unescaped string.
+                let mut end = None;
+                let mut esc = false;
+                for (i, c) in rest.char_indices() {
+                    match c {
+                        _ if esc => esc = false,
+                        '\\' => esc = true,
+                        '"' => {
+                            end = Some(i);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(end) = end {
+                    out.insert(rest[..end].replace("\\\"", "\""));
                 }
             }
         }
