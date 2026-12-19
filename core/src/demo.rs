@@ -120,6 +120,42 @@ pub fn seed(conn: &Connection, today: Date) -> Result<()> {
         None,
         Some(8_320_00),
     )?;
+    seed_accounts(conn, today)?;
+    seed_import(conn, today)?;
+    seed_household(conn, today)?;
+    seed_forecast(conn, today)?;
+    seed_loans(conn, today)?;
+    seed_taxes(conn, today)?;
+    Ok(())
+}
+
+/// Sample data for the Accounts & net worth page (screenshots, `--sample`).
+fn seed_accounts(_conn: &Connection, _today: Date) -> Result<()> {
+    Ok(())
+}
+
+/// Sample data for the Import page (screenshots, `--sample`).
+fn seed_import(_conn: &Connection, _today: Date) -> Result<()> {
+    Ok(())
+}
+
+/// Sample data for the Household page (screenshots, `--sample`).
+fn seed_household(_conn: &Connection, _today: Date) -> Result<()> {
+    Ok(())
+}
+
+/// Sample data for the Cash-flow forecast page (screenshots, `--sample`).
+fn seed_forecast(_conn: &Connection, _today: Date) -> Result<()> {
+    Ok(())
+}
+
+/// Sample data for the Loans & mortgages page (screenshots, `--sample`).
+fn seed_loans(_conn: &Connection, _today: Date) -> Result<()> {
+    Ok(())
+}
+
+/// Sample data for the Taxes page (screenshots, `--sample`).
+fn seed_taxes(_conn: &Connection, _today: Date) -> Result<()> {
     Ok(())
 }
 

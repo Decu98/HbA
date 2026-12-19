@@ -1,6 +1,13 @@
 import { LineEdit, ComboBox, ScrollView, Palette, TextEdit, Slider } from "std-widgets.slint";
 import { I18n, Theme, Glyph, NavItem, Bar, BudgetLine, Bill, BenchRow, ReportRow, ModuleRow, Check, T, H1, Muted, Icon, IconChip, Glass, Card, Btn, Toggle, Pill, Ring, Kpi, BarList, LegendDot, ColumnChart, Segmented, LedgerRow, LedgerDay, LedgerRowView, Cal, CalendarPopup, DateField, RowShell, BudgetRowView, BillRowView, BenchRowView, ReportRowView, CheckChip, ReportItem, MiniStat, GoalCard, Contrib, CatRow, GoalGlyph, GoalCardView, ContribRowView, CatRowView, NavButton, PageHeader, SettingRow, Aurora } from "common.slint";
 export { I18n, Theme, Glyph, NavItem, Bar, BudgetLine, Bill, BenchRow, ReportRow, ModuleRow, Check, LedgerRow, LedgerDay, Cal, GoalCard, Contrib, CatRow, GoalGlyph } from "common.slint";
+import { AccountsPage, AccountsData } from "pages/accounts.slint";
+import { ImportPage, ImportData } from "pages/import.slint";
+import { HouseholdPage, HouseholdData } from "pages/household.slint";
+import { ForecastPage, ForecastData } from "pages/forecast.slint";
+import { LoansPage, LoansData } from "pages/loans.slint";
+import { TaxesPage, TaxesData } from "pages/taxes.slint";
+export { AccountsData, ImportData, HouseholdData, ForecastData, LoansData, TaxesData }
 
 export component AppWindow inherits Window {
     title: "HbA - Home Budget Assistant";
@@ -58,6 +65,24 @@ export component AppWindow inherits Window {
         }
         if id == "categories" {
             return @image-url("icons/tag.svg");
+        }
+        if id == "accounts" {
+            return @image-url("icons/bank.svg");
+        }
+        if id == "import" {
+            return @image-url("icons/download.svg");
+        }
+        if id == "household" {
+            return @image-url("icons/users.svg");
+        }
+        if id == "forecast" {
+            return @image-url("icons/forecast.svg");
+        }
+        if id == "loans" {
+            return @image-url("icons/loan.svg");
+        }
+        if id == "taxes" {
+            return @image-url("icons/receipt.svg");
         }
         return @image-url("icons/grid.svg");
     }
@@ -306,16 +331,24 @@ export component AppWindow inherits Window {
                         root.page = "dashboard";
                     }
                 }
-                for item in root.nav: NavButton {
-                    title: item.title;
-                    sap: item.sap;
-                    icon: root.nav-icon(item.id);
-                    selected: root.page == item.id;
-                    clicked => {
-                        root.page = item.id;
+                // Scrolls when the enabled modules don't fit the window height.
+                Flickable {
+                    vertical-stretch: 1;
+                    min-height: 48px;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 4px;
+                        for item in root.nav: NavButton {
+                            title: item.title;
+                            sap: item.sap;
+                            icon: root.nav-icon(item.id);
+                            selected: root.page == item.id;
+                            clicked => {
+                                root.page = item.id;
+                            }
+                        }
                     }
                 }
-                Rectangle { vertical-stretch: 1; }
                 Rectangle {
                     height: 1px;
                     background: Theme.line;
@@ -1694,6 +1727,12 @@ export component AppWindow inherits Window {
             }
 
             // ---------- Categories ----------
+            if root.page == "accounts": AccountsPage { }
+            if root.page == "import": ImportPage { }
+            if root.page == "household": HouseholdPage { }
+            if root.page == "forecast": ForecastPage { }
+            if root.page == "loans": LoansPage { }
+            if root.page == "taxes": TaxesPage { }
             if root.page == "categories": VerticalLayout {
                 padding: 12px;
                 spacing: 16px;

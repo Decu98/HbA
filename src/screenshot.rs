@@ -23,6 +23,12 @@ pub const PAGES: &[&str] = &[
     "reports",
     "goals",
     "categories",
+    "accounts",
+    "import",
+    "household",
+    "forecast",
+    "loans",
+    "taxes",
     "settings",
 ];
 

@@ -1,0 +1,10 @@
+import { Theme, I18n, T, H1, Muted, Card, Btn } from "../common.slint";
+
+// Data and callbacks for the page, set from src/pages/accounts.rs.
+export global AccountsData {
+    in-out property <bool> loaded;
+}
+
+export component AccountsPage inherits VerticalLayout {
+    spacing: 16px;
+}

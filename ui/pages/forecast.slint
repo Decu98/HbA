@@ -1,0 +1,10 @@
+import { Theme, I18n, T, H1, Muted, Card, Btn } from "../common.slint";
+
+// Data and callbacks for the page, set from src/pages/forecast.rs.
+export global ForecastData {
+    in-out property <bool> loaded;
+}
+
+export component ForecastPage inherits VerticalLayout {
+    spacing: 16px;
+}

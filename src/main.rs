@@ -15,6 +15,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use hba_ui::*;
 
+mod pages;
 mod screenshot;
 
 struct App {
@@ -415,6 +416,7 @@ fn refresh(ui: &AppWindow, app: &mut App) -> Result<()> {
 
     refresh_goals(ui, app, today)?;
     refresh_categories(ui, app)?;
+    pages::refresh(ui, app)?;
 
     // Reports
     app.saved = reports::saved(&app.conn)?;
@@ -1154,7 +1156,8 @@ fn build_ui(
             ok
         }
     };
-    let act = Rc::new(act);
+    let act: pages::Act = Rc::new(act);
+    pages::wire(&ui, &act);
 
     macro_rules! on {
         ($setter:ident, |$ui:ident, $app:ident $(, $arg:ident)*| $body:expr) => {{
