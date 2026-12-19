@@ -27,8 +27,13 @@ pub struct Account {
     /// None: shared by the household; otherwise the member it belongs to.
     pub owner_id: Option<i64>,
     pub closed: bool,
-    /// As of the date the account was read for.
+    /// As of the date the account was read for, in the account's own currency.
     pub balance: i64,
+    /// ISO code of a foreign-currency account; empty = the app's currency.
+    pub currency: String,
+    /// `balance` in the app's currency (NBP rate of that date); None when no rate is available
+    /// (offline and not cached).
+    pub base_balance: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,14 +62,17 @@ pub struct NetWorth {
     pub by_kind: Vec<(String, i64)>,
     /// Balance per owner (None = shared first, then by member id).
     pub by_owner: Vec<(Option<i64>, i64)>,
+    /// Foreign accounts left out because no exchange rate was available.
+    pub unconverted: Vec<String>,
 }
 
 /// Balance of account `a` up to and including `?1`.
 const BALANCE_SQL: &str = "a.opening_balance
-    + COALESCE((SELECT SUM(CASE WHEN c.kind = 'income' THEN t.amount ELSE -t.amount END)
+    + COALESCE((SELECT SUM(CASE WHEN c.kind = 'income' THEN COALESCE(t.orig_amount, t.amount)
+                                ELSE -COALESCE(t.orig_amount, t.amount) END)
                 FROM transactions t JOIN categories c ON c.id = t.category_id
                 WHERE COALESCE(t.account_id, 1) = a.id AND t.date <= ?1), 0)
-    + COALESCE((SELECT SUM(amount) FROM transfers WHERE to_account = a.id AND date <= ?1), 0)
+    + COALESCE((SELECT SUM(COALESCE(to_amount, amount)) FROM transfers WHERE to_account = a.id AND date <= ?1), 0)
     - COALESCE((SELECT SUM(amount) FROM transfers WHERE from_account = a.id AND date <= ?1), 0)";
 
 fn date_at(r: &Row, i: usize) -> rusqlite::Result<Date> {
@@ -81,7 +89,7 @@ fn date_at(r: &Row, i: usize) -> rusqlite::Result<Date> {
 /// All accounts with their balances as of `as_of`: open ones first, then by name.
 pub fn list(conn: &Connection, as_of: Date) -> Result<Vec<Account>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT a.id, a.name, a.kind, a.opening_balance, a.owner_id, a.closed, {BALANCE_SQL}
+        "SELECT a.id, a.name, a.kind, a.opening_balance, a.owner_id, a.closed, {BALANCE_SQL}, a.currency
          FROM accounts a ORDER BY a.closed, a.name COLLATE NOCASE"
     ))?;
     let rows = stmt.query_map([crate::dates::fmt(as_of)], |r| {
@@ -93,9 +101,41 @@ pub fn list(conn: &Connection, as_of: Date) -> Result<Vec<Account>> {
             owner_id: r.get(4)?,
             closed: r.get(5)?,
             balance: r.get(6)?,
+            currency: r.get(7)?,
+            base_balance: None,
         })
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let mut accounts: Vec<Account> = rows.collect::<rusqlite::Result<_>>()?;
+    for a in &mut accounts {
+        a.base_balance = if crate::currency::is_base(conn, &a.currency)? {
+            Some(a.balance)
+        } else {
+            // Offline with no cached rate: unknown rather than wrong.
+            crate::currency::to_base(conn, a.balance, &a.currency, as_of).ok()
+        };
+    }
+    Ok(accounts)
+}
+
+/// Sets a foreign currency for an account (`""` = the app's currency). Postings already on the
+/// account keep the amounts they were converted at.
+pub fn set_currency(conn: &Connection, id: i64, code: &str) -> Result<()> {
+    let code = code.trim().to_ascii_uppercase();
+    ensure!(
+        code.is_empty() || (code.len() == 3 && code.bytes().all(|b| b.is_ascii_alphabetic())),
+        trf("'{0}' is not a currency code.", &[&code])
+    );
+    let code = if crate::currency::is_base(conn, &code)? {
+        String::new()
+    } else {
+        code
+    };
+    let changed = conn.execute(
+        "UPDATE accounts SET currency = ?1 WHERE id = ?2",
+        params![code, id],
+    )?;
+    ensure!(changed == 1, tr("This account no longer exists."));
+    Ok(())
 }
 
 pub fn balance(conn: &Connection, id: i64, as_of: Date) -> Result<i64> {
@@ -306,7 +346,16 @@ pub fn posting_to_transfer(
 /// included: they earmark money already in these accounts.
 pub fn net_worth(conn: &Connection, as_of: Date) -> Result<NetWorth> {
     let mut nw = NetWorth::default();
-    let accounts = list(conn, as_of)?;
+    let mut accounts = list(conn, as_of)?;
+    for a in &mut accounts {
+        match a.base_balance {
+            Some(b) => a.balance = b,
+            None => {
+                nw.unconverted.push(a.name.clone());
+                a.balance = 0;
+            }
+        }
+    }
     for a in &accounts {
         if a.balance >= 0 {
             nw.assets += a.balance;
@@ -362,6 +411,35 @@ mod tests {
             .find(|c| c.name == name)
             .unwrap()
             .id
+    }
+
+    #[test]
+    fn foreign_account_balance_and_net_worth() {
+        let conn = crate::db::open_in_memory().unwrap();
+        let eur = add(&conn, "Euro account", "checking", 100_00, None).unwrap();
+        set_currency(&conn, eur, "eur").unwrap();
+        // 10.00 EUR spent, stored as 42.50 PLN with the original amount kept.
+        let mut p = Posting::new(ymd(2026, 12, 18), 42_50, cat(&conn, "Food & groceries"), "");
+        p.account_id = eur;
+        p.orig = Some((10_00, "EUR".into()));
+        add_posting(&conn, &p).unwrap();
+        crate::currency::store(&conn, "EUR", &[(ymd(2026, 12, 18), 4_250_000)]).unwrap();
+        let a = list(&conn, ymd(2026, 12, 18))
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == eur)
+            .unwrap();
+        assert_eq!(
+            (a.balance, a.currency.as_str(), a.base_balance),
+            (90_00, "EUR", Some(382_50))
+        );
+        assert_eq!(net_worth(&conn, ymd(2026, 12, 18)).unwrap().total, 382_50);
+        set_currency(&conn, eur, "PLN").unwrap();
+        assert!(list(&conn, ymd(2026, 12, 18))
+            .unwrap()
+            .iter()
+            .all(|a| a.currency.is_empty()));
+        assert!(set_currency(&conn, eur, "EURO").is_err());
     }
 
     #[test]
