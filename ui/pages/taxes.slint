@@ -1,10 +1,462 @@
-import { Theme, I18n, T, H1, Muted, Card, Btn } from "../common.slint";
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme, I18n, T, Muted, Card, Btn, Pill, IconChip, MiniStat, DateField, PageHeader } from "../common.slint";
+
+export struct TaxRow { label: string, spent: string, limit: string, deductible: string, ratio: float, estimated: bool, note: string }
+export struct WrapRow { name: string, wrapper: string, contributed: string, limit: string, ratio: float, over: bool, estimated: bool }
+export struct BondRow { id: int, series: string, info: string, value: string, detail: string, net: string, estimated: bool }
+export struct CpiRow { month: string, value: string }
 
 // Data and callbacks for the page, set from src/pages/taxes.rs.
 export global TaxesData {
-    in-out property <bool> loaded;
+    in-out property <int> year;
+    in property <string> currency;
+    in-out property <string> income;
+    in property <[TaxRow]> deductions;
+    in property <string> deductible-total;
+    in property <string> keep-note;
+    in-out property <string> children: "1";
+    in property <[WrapRow]> wrappers;
+    in property <[BondRow]> bonds;
+    in property <string> bonds-value;
+    in property <string> bonds-net;
+    in-out property <string> bond-series;
+    in-out property <string> bond-units: "10";
+    in-out property <int> bond-y;
+    in-out property <int> bond-m;
+    in-out property <int> bond-d;
+    in-out property <string> bond-rate;
+    in-out property <string> bond-margin;
+    in property <[CpiRow]> cpi;
+    in-out property <string> cpi-month;
+    in-out property <string> cpi-value;
+    callback year-changed();
+    callback add-bond();
+    callback delete-bond(int);
+    callback add-cpi();
+    callback delete-cpi(string);
+    pure callback child-relief(int, string) -> string;
+    // Product and maturity of a series code, or why it is invalid ("" when empty).
+    pure callback series-info(string, int, int, int) -> string;
+    pure callback date-label(int, int, int) -> string;
+}
+
+component Progress inherits Rectangle {
+    in property <float> ratio;
+    in property <color> tone: Theme.accent;
+    height: 8px;
+    border-radius: 4px;
+    background: Theme.line;
+    Rectangle {
+        x: 0;
+        width: parent.width * Math.max(0, Math.min(1, root.ratio));
+        border-radius: 4px;
+        background: @linear-gradient(90deg, root.tone.with-alpha(0.55) 0%, root.tone 100%);
+    }
+}
+
+component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> placeholder;
+    in property <string> unit;
+    in-out property <string> text;
+    callback edited;
+    spacing: 6px;
+    Muted { text: root.label; }
+    HorizontalLayout {
+        spacing: 8px;
+        LineEdit {
+            text <=> root.text;
+            placeholder-text: root.placeholder;
+            horizontal-stretch: 1;
+            edited => {
+                root.edited();
+            }
+        }
+        if root.unit != "": T {
+            text: root.unit;
+            color: Theme.muted;
+            font-weight: 600;
+        }
+    }
+}
+
+component DeleteBtn inherits Btn {
+    height: 30px;
+    min-width: 30px;
+    danger: true;
+    has-icon: true;
+    icon: @image-url("../icons/trash.svg");
+    accessible-label: I18n.t("Delete");
 }
 
 export component TaxesPage inherits VerticalLayout {
+    padding: 12px;
     spacing: 16px;
+    PageHeader {
+        title: I18n.t("Taxes");
+        subtitle: I18n.t("PIT deductions, IKE/IKZE limits and treasury bonds. HbA does not file PIT: copy the amounts into Twój e-PIT.");
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Btn {
+                    has-icon: true;
+                    icon: @image-url("../icons/chevron-left.svg");
+                    accessible-label: I18n.t("Previous year");
+                    clicked => {
+                        TaxesData.year -= 1;
+                        TaxesData.year-changed();
+                    }
+                }
+            }
+            T {
+                text: TaxesData.year;
+                font-size: 20px;
+                font-weight: 700;
+                min-width: 56px;
+                horizontal-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Btn {
+                    has-icon: true;
+                    icon: @image-url("../icons/chevron-right.svg");
+                    accessible-label: I18n.t("Next year");
+                    clicked => {
+                        TaxesData.year += 1;
+                        TaxesData.year-changed();
+                    }
+                }
+            }
+        }
+    }
+    ScrollView {
+        vertical-stretch: 1;
+        HorizontalLayout {
+            padding-right: 12px;
+            spacing: 16px;
+            alignment: stretch;
+            // ---------- PIT and wrappers ----------
+            VerticalLayout {
+                horizontal-stretch: 1;
+                preferred-width: 1px; // share the width evenly, whatever the text lengths
+                spacing: 16px;
+                alignment: start;
+                Card {
+                    title: I18n.t("PIT deductions");
+                    subtitle: I18n.t("Tag postings in the Ledger with a deduction type; they are summed per tax year.");
+                    HorizontalLayout {
+                        spacing: 10px;
+                        MiniStat {
+                            label: I18n.t("Deductible from income");
+                            value: TaxesData.deductible-total;
+                            tone: Theme.green;
+                        }
+                    }
+                    for d in TaxesData.deductions: VerticalLayout {
+                        spacing: 6px;
+                        padding-top: 4px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            T {
+                                text: d.label;
+                                font-weight: 600;
+                                font-size: 13px;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            T {
+                                text: d.deductible;
+                                font-weight: 700;
+                                font-size: 13px;
+                                color: Theme.green;
+                            }
+                        }
+                        Progress {
+                            ratio: d.ratio;
+                            tone: d.ratio > 1 ? Theme.orange : Theme.accent;
+                        }
+                        Muted {
+                            text: d.spent + " / " + d.limit + (d.note != "" ? " · " + d.note : "");
+                            font-size: 11px;
+                            color: d.estimated ? Theme.orange : Theme.muted;
+                        }
+                    }
+                    Field {
+                        label: I18n.t("Annual income (for the donation limit, 6%)");
+                        placeholder: I18n.t("optional");
+                        unit: TaxesData.currency;
+                        text <=> TaxesData.income;
+                        edited => {
+                            TaxesData.year-changed();
+                        }
+                    }
+                    Rectangle {
+                        border-radius: 12px;
+                        background: Theme.accent-soft;
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 10px;
+                            Muted {
+                                text: TaxesData.keep-note;
+                                color: Theme.text;
+                            }
+                        }
+                    }
+                }
+                Card {
+                    title: I18n.t("Child relief");
+                    subtitle: I18n.t("Deducted from the tax itself. Check the income conditions.");
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Field {
+                            label: I18n.t("Children");
+                            placeholder: "1";
+                            text <=> TaxesData.children;
+                        }
+                        MiniStat {
+                            label: I18n.t("Relief for the year");
+                            value: TaxesData.child-relief(TaxesData.year, TaxesData.children);
+                            tone: Theme.green;
+                        }
+                    }
+                }
+                Card {
+                    title: I18n.t("IKE / IKZE / PPK");
+                    subtitle: I18n.t("Deposits this year into goals held in a tax wrapper. Choose the wrapper on the Goals page.");
+                    if TaxesData.wrappers.length == 0: Muted {
+                        text: I18n.t("No goal is held in IKE, IKZE or PPK yet.");
+                    }
+                    for w in TaxesData.wrappers: VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Pill {
+                                text: w.wrapper;
+                                tone: Theme.teal;
+                                height: 22px;
+                            }
+                            T {
+                                text: w.name;
+                                font-weight: 600;
+                                font-size: 13px;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                        }
+                        Progress {
+                            ratio: w.ratio;
+                            tone: w.over ? Theme.red : Theme.teal;
+                        }
+                        Muted {
+                            text: w.contributed + " / " + w.limit + (w.estimated ? " · " + I18n.t("estimated limit, check the current figure") : "");
+                            font-size: 11px;
+                            color: w.over ? Theme.red : w.estimated ? Theme.orange : Theme.muted;
+                        }
+                    }
+                }
+            }
+            // ---------- Treasury bonds ----------
+            VerticalLayout {
+                horizontal-stretch: 1;
+                preferred-width: 1px; // share the width evenly, whatever the text lengths
+                spacing: 16px;
+                alignment: start;
+                Card {
+                    title: I18n.t("Treasury bonds");
+                    subtitle: I18n.t("Polish retail bonds: value today and what an early redemption would pay after the fee and 19% tax.");
+                    HorizontalLayout {
+                        spacing: 10px;
+                        MiniStat {
+                            label: I18n.t("Value");
+                            value: TaxesData.bonds-value;
+                        }
+                        MiniStat {
+                            label: I18n.t("Net if redeemed now");
+                            value: TaxesData.bonds-net;
+                            tone: Theme.green;
+                        }
+                    }
+                    if TaxesData.bonds.length == 0: Muted {
+                        text: I18n.t("No bonds yet. Add a purchase below.");
+                    }
+                    for b in TaxesData.bonds: HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            IconChip {
+                                icon: @image-url("../icons/bank.svg");
+                                tone: Theme.teal;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                T {
+                                    text: b.series;
+                                    font-weight: 700;
+                                }
+                                if b.estimated: Pill {
+                                    text: "≈ " + I18n.t("estimated");
+                                    tone: Theme.orange;
+                                    height: 20px;
+                                }
+                                T {
+                                    text: b.value;
+                                    font-weight: 700;
+                                    horizontal-stretch: 1;
+                                    horizontal-alignment: right;
+                                }
+                            }
+                            Muted {
+                                text: b.info;
+                                font-size: 11px;
+                            }
+                            Muted {
+                                text: b.detail;
+                                font-size: 11px;
+                            }
+                            T {
+                                text: b.net;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                                font-weight: 600;
+                                color: Theme.green;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            DeleteBtn {
+                                clicked => {
+                                    TaxesData.delete-bond(b.id);
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.line;
+                    }
+                    T {
+                        text: I18n.t("Add a purchase");
+                        font-weight: 600;
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Field {
+                            label: I18n.t("Series");
+                            placeholder: "EDO0335";
+                            text <=> TaxesData.bond-series;
+                        }
+                        Field {
+                            label: I18n.t("Bonds (100 zł each)");
+                            placeholder: "10";
+                            text <=> TaxesData.bond-units;
+                        }
+                    }
+                    Muted { text: I18n.t("Purchase date"); }
+                    DateField {
+                        year <=> TaxesData.bond-y;
+                        month <=> TaxesData.bond-m;
+                        day <=> TaxesData.bond-d;
+                        label: TaxesData.date-label(TaxesData.bond-y, TaxesData.bond-m, TaxesData.bond-d);
+                    }
+                    if TaxesData.series-info(TaxesData.bond-series, TaxesData.bond-y, TaxesData.bond-m, TaxesData.bond-d) != "": Muted {
+                        text: TaxesData.series-info(TaxesData.bond-series, TaxesData.bond-y, TaxesData.bond-m, TaxesData.bond-d);
+                        color: Theme.teal;
+                        font-weight: 600;
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Field {
+                            label: I18n.t("First-year rate");
+                            placeholder: "6.55";
+                            unit: "%";
+                            text <=> TaxesData.bond-rate;
+                        }
+                        Field {
+                            label: I18n.t("Margin over CPI");
+                            placeholder: "2.00";
+                            unit: "%";
+                            text <=> TaxesData.bond-margin;
+                        }
+                    }
+                    Btn {
+                        text: I18n.t("Add bonds");
+                        primary: true;
+                        has-icon: true;
+                        icon: @image-url("../icons/plus.svg");
+                        clicked => {
+                            TaxesData.add-bond();
+                        }
+                    }
+                }
+                Card {
+                    title: I18n.t("Inflation (CPI y/y) by month");
+                    subtitle: I18n.t("Indexed bonds (COI, EDO, ROS, ROD) earn CPI + margin from year 2, using the CPI from two months before each period starts. Enter GUS figures here.");
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Field {
+                            label: I18n.t("Month");
+                            placeholder: "2026-10";
+                            text <=> TaxesData.cpi-month;
+                        }
+                        Field {
+                            label: I18n.t("CPI y/y");
+                            placeholder: "2.80";
+                            unit: "%";
+                            text <=> TaxesData.cpi-value;
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            Btn {
+                                text: I18n.t("Add");
+                                has-icon: true;
+                                icon: @image-url("../icons/plus.svg");
+                                clicked => {
+                                    TaxesData.add-cpi();
+                                }
+                            }
+                        }
+                    }
+                    if TaxesData.cpi.length == 0: Muted {
+                        text: I18n.t("No CPI figures yet: indexed bonds are valued as estimates.");
+                    }
+                    ScrollView {
+                        height: Math.min(TaxesData.cpi.length * 36px, 260px);
+                        VerticalLayout {
+                            padding-right: 14px;
+                            alignment: start;
+                            for c in TaxesData.cpi: HorizontalLayout {
+                                height: 36px;
+                                spacing: 10px;
+                                T {
+                                    text: c.month;
+                                    font-size: 13px;
+                                    horizontal-stretch: 1;
+                                }
+                                T {
+                                    text: c.value;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    DeleteBtn {
+                                        clicked => {
+                                            TaxesData.delete-cpi(c.month);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

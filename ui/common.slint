@@ -1385,7 +1385,7 @@ export component MiniStat inherits Rectangle {
     }
 }
 
-export struct GoalCard { id: int, name: string, kind: string, kind-label: string, progress: float, value: string, target: string, due: string, done: bool, behind: bool }
+export struct GoalCard { id: int, name: string, kind: string, kind-label: string, progress: float, value: string, target: string, due: string, done: bool, behind: bool, wrapper: string }
 export struct Contrib { id: int, date: string, amount: string, note: string, deposit: bool, posted: bool }
 export struct CatRow { id: int, name: string, group: string, sub: bool, detail: string }
 
@@ -1462,10 +1462,19 @@ export component GoalCardView inherits RowShell {
                         font-size: 15px;
                         overflow: elide;
                     }
-                    Muted {
-                        text: root.goal.kind-label;
-                        font-size: 12px;
-                        wrap: no-wrap;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Muted {
+                            text: root.goal.kind-label;
+                            font-size: 12px;
+                            wrap: no-wrap;
+                        }
+                        if root.goal.wrapper != "": Pill {
+                            text: root.goal.wrapper;
+                            tone: Theme.teal;
+                            height: 18px;
+                        }
                     }
                 }
             }

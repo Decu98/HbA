@@ -712,6 +712,11 @@ fn set_goal_form(ui: &AppWindow, goal: Option<&goals::Goal>) {
             .map_or_else(String::new, |v| money::format(v).replace(' ', ""))
             .into(),
     );
+    ui.set_goal_form_wrapper(
+        goal.and_then(|g| g.wrapper.as_deref())
+            .and_then(|w| hba::tax::WRAPPERS.iter().position(|x| *x == w))
+            .map_or(0, |i| i as i32 + 1),
+    );
     ui.set_contrib_amount("".into());
     ui.set_contrib_note("".into());
     ui.set_contrib_y(today.year());
@@ -773,6 +778,7 @@ fn refresh_goals(ui: &AppWindow, app: &mut App, today: dates::Date) -> Result<()
                     .into(),
                     done,
                     behind: passed && !done,
+                    wrapper: g.wrapper.as_deref().unwrap_or("").to_uppercase().into(),
                 }
             })
             .collect(),
@@ -1289,6 +1295,10 @@ fn build_ui(
             }
             id
         };
+        let wrapper = usize::try_from(ui.get_goal_form_wrapper() - 1)
+            .ok()
+            .and_then(|i| hba::tax::WRAPPERS.get(i).copied());
+        goals::set_wrapper(&a.conn, id, wrapper)?;
         ui.set_goal_selected(id as i32);
         Ok(trf("Goal {0} saved.", &[&name.trim()]))
     });
@@ -1324,6 +1334,23 @@ fn build_ui(
         } else {
             trf("{0} withdrawn from the goal.", &[&a.money(amount)])
         })
+    });
+    ui.on_contrib_warning({
+        let app = app.clone();
+        move |goal, amount, dir, year| {
+            // try_borrow: a binding may be evaluated while an action holds the state.
+            let (Ok(a), Ok(extra)) = (app.try_borrow(), money::parse(&amount)) else {
+                return "".into();
+            };
+            if dir != 0 || goal < 0 {
+                return "".into();
+            }
+            goals::limit_warning(&a.conn, goal.into(), year, extra)
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .into()
+        }
     });
     on!(on_contrib_delete, |_ui, a, id| {
         goals::delete_contribution(&a.conn, id.into())?;

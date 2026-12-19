@@ -396,6 +396,11 @@ pub fn set_cpi(conn: &Connection, month: &str, yoy_bp: i64) -> Result<()> {
     Ok(())
 }
 
+pub fn delete_cpi(conn: &Connection, month: &str) -> Result<()> {
+    conn.execute("DELETE FROM cpi WHERE month = ?", [month])?;
+    Ok(())
+}
+
 /// (month, yoy_bp), oldest first.
 pub fn cpi_list(conn: &Connection) -> Result<Vec<(String, i64)>> {
     let mut stmt = conn.prepare("SELECT month, yoy_bp FROM cpi ORDER BY month")?;

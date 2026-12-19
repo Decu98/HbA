@@ -8,6 +8,8 @@ import { ForecastPage, ForecastData } from "pages/forecast.slint";
 import { LoansPage, LoansData } from "pages/loans.slint";
 import { TaxesPage, TaxesData } from "pages/taxes.slint";
 export { AccountsData, ImportData, HouseholdData, ForecastData, LoansData, TaxesData }
+export { LoanItem, LoanLine, LoanBar, LoanEvent } from "pages/loans.slint";
+export { TaxRow, WrapRow, BondRow, CpiRow } from "pages/taxes.slint";
 
 export component AppWindow inherits Window {
     title: "HbA - Home Budget Assistant";
@@ -230,6 +232,9 @@ export component AppWindow inherits Window {
     in-out property <int> goal-form-m;
     in-out property <int> goal-form-d;
     in-out property <string> goal-form-value;
+    in-out property <int> goal-form-wrapper; // 0 none, then goals::WRAPPERS order (IKE, IKZE, PPK)
+    // Warning when a deposit would go over the yearly IKE/IKZE limit ("" when it fits).
+    pure callback contrib-warning(int, string, int, int) -> string;
     in-out property <int> contrib-dir; // 0 deposit, 1 withdraw
     in-out property <string> contrib-amount;
     in-out property <int> contrib-y;
@@ -1596,6 +1601,11 @@ export component AppWindow inherits Window {
                                     model: root.goal-kind-names;
                                     current-index <=> root.goal-form-kind;
                                 }
+                                Muted { text: I18n.t("Tax wrapper"); }
+                                Segmented {
+                                    items: [I18n.t("None"), "IKE", "IKZE", "PPK"];
+                                    current <=> root.goal-form-wrapper;
+                                }
                                 Muted { text: I18n.t("Target amount"); }
                                 HorizontalLayout {
                                     spacing: 8px;
@@ -1675,6 +1685,15 @@ export component AppWindow inherits Window {
                                         text: root.currency;
                                         color: Theme.muted;
                                         font-weight: 600;
+                                    }
+                                }
+                                if root.contrib-warning(root.goal-selected, root.contrib-amount, root.contrib-dir, root.contrib-y) != "": HorizontalLayout {
+                                    spacing: 8px;
+                                    Muted {
+                                        text: root.contrib-warning(root.goal-selected, root.contrib-amount, root.contrib-dir, root.contrib-y);
+                                        color: Theme.orange;
+                                        font-weight: 600;
+                                        horizontal-stretch: 1;
                                     }
                                 }
                                 DateField {
