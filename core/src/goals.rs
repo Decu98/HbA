@@ -29,6 +29,8 @@ pub struct Goal {
     pub current_value: Option<i64>,
     /// Sum of contributions (deposits − withdrawals).
     pub saved: i64,
+    /// Tax-advantaged wrapper ("ike", "ikze", "ppk"), see `tax::WRAPPERS`.
+    pub wrapper: Option<String>,
 }
 
 impl Goal {
@@ -129,7 +131,8 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
 pub fn list(conn: &Connection) -> Result<Vec<Goal>> {
     let mut stmt = conn.prepare(
         "SELECT g.id, g.name, g.kind, g.target, g.target_date, g.current_value,
-                COALESCE((SELECT SUM(amount) FROM goal_contributions WHERE goal_id = g.id), 0)
+                COALESCE((SELECT SUM(amount) FROM goal_contributions WHERE goal_id = g.id), 0),
+                g.wrapper
          FROM goals g",
     )?;
     let rows = stmt
@@ -143,6 +146,7 @@ pub fn list(conn: &Connection) -> Result<Vec<Goal>> {
                     target_date: None,
                     current_value: r.get(5)?,
                     saved: r.get(6)?,
+                    wrapper: r.get(7)?,
                 },
                 r.get::<_, Option<String>>(4)?,
             ))
@@ -164,6 +168,44 @@ pub fn list(conn: &Connection) -> Result<Vec<Goal>> {
         )
     });
     Ok(goals)
+}
+
+pub fn set_wrapper(conn: &Connection, id: i64, wrapper: Option<&str>) -> Result<()> {
+    crate::tax::check_wrapper(wrapper)?;
+    let changed = conn.execute(
+        "UPDATE goals SET wrapper = ?1 WHERE id = ?2",
+        params![wrapper, id],
+    )?;
+    ensure!(changed == 1, tr("This goal no longer exists."));
+    Ok(())
+}
+
+/// Deposits (withdrawals don't give the limit back) into goal `id` during `year`.
+pub fn deposited_in_year(conn: &Connection, id: i64, year: i32) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(SUM(amount), 0) FROM goal_contributions
+         WHERE goal_id = ?1 AND amount > 0 AND substr(date, 1, 4) = ?2",
+        params![id, format!("{year:04}")],
+        |r| r.get(0),
+    )?)
+}
+
+/// A translated warning if depositing `extra` more into goal `id` in `year` would go over the
+/// yearly IKE/IKZE limit; None if it fits or the goal has no limited wrapper. Deposits over the
+/// limit are still accepted by [`contribute`]: the UI shows this message instead.
+/// shortcut: counts this goal only, so two goals in the same wrapper don't share one limit.
+pub fn limit_warning(conn: &Connection, id: i64, year: i32, extra: i64) -> Result<Option<String>> {
+    let wrapper: Option<String> = conn
+        .query_row("SELECT wrapper FROM goals WHERE id = ?", [id], |r| r.get(0))
+        .optional()?
+        .flatten();
+    let Some((limit, wrapper)) =
+        wrapper.and_then(|w| Some((crate::tax::wrapper_limit(year, &w)?, w)))
+    else {
+        return Ok(None);
+    };
+    let over = deposited_in_year(conn, id, year)? + extra - limit;
+    Ok((over > 0).then(|| crate::tax::over_limit_message(&wrapper, year, limit, over)))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -313,6 +355,7 @@ mod tests {
             target_date: date,
             current_value,
             saved,
+            wrapper: None,
         }
     }
 

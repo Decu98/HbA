@@ -56,6 +56,42 @@ pub const REGISTRY: &[ModuleInfo] = &[
         sap: "MD",
         description: "Your own categories and subcategories",
     },
+    ModuleInfo {
+        id: "accounts",
+        name: "Accounts",
+        sap: "FI-BL",
+        description: "Bank, cash and card accounts, transfers and net worth",
+    },
+    ModuleInfo {
+        id: "import",
+        name: "Import",
+        sap: "LSMW",
+        description: "Import bank statements (CSV, MT940, CAMT.053) with rules",
+    },
+    ModuleInfo {
+        id: "household",
+        name: "Household",
+        sap: "SHARE",
+        description: "Shared budget: who paid, splits and settling up",
+    },
+    ModuleInfo {
+        id: "forecast",
+        name: "Cash-flow forecast",
+        sap: "CM",
+        description: "Projected balance and a bills calendar",
+    },
+    ModuleInfo {
+        id: "loans",
+        name: "Loans & mortgages",
+        sap: "CML",
+        description: "Loan schedules, rate changes and overpayments",
+    },
+    ModuleInfo {
+        id: "taxes",
+        name: "Taxes",
+        sap: "FI-TX",
+        description: "PIT deductions, IKE/IKZE limits and treasury bonds",
+    },
 ];
 
 pub fn info(id: &str) -> Option<&'static ModuleInfo> {
@@ -154,7 +190,13 @@ mod tests {
                 "recurring",
                 "reports",
                 "goals",
-                "categories"
+                "categories",
+                "accounts",
+                "import",
+                "household",
+                "forecast",
+                "loans",
+                "taxes"
             ]
         );
         // Turning a new module off sticks.

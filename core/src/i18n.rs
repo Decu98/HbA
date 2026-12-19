@@ -230,8 +230,22 @@ mod tests {
             let part = &source[at + marker.len()..];
             // rustfmt may put the literal on the next line: `tr(\n    "…")`.
             if let Some(rest) = part.trim_start().strip_prefix('"') {
-                if let Some(end) = rest.find('"') {
-                    out.insert(rest[..end].to_string());
+                // Skip escaped quotes: the runtime key is the unescaped string.
+                let mut end = None;
+                let mut esc = false;
+                for (i, c) in rest.char_indices() {
+                    match c {
+                        _ if esc => esc = false,
+                        '\\' => esc = true,
+                        '"' => {
+                            end = Some(i);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(end) = end {
+                    out.insert(rest[..end].replace("\\\"", "\""));
                 }
             }
         }
@@ -240,7 +254,18 @@ mod tests {
     /// Every string the app translates: literals in the UI and Rust code plus data-driven labels.
     fn used_keys() -> BTreeSet<String> {
         let mut keys = BTreeSet::new();
-        literal_keys(include_str!("../../ui/app.slint"), "I18n.t(", &mut keys);
+        for ui in [
+            include_str!("../../ui/app.slint"),
+            include_str!("../../ui/common.slint"),
+            include_str!("../../ui/pages/accounts.slint"),
+            include_str!("../../ui/pages/import.slint"),
+            include_str!("../../ui/pages/household.slint"),
+            include_str!("../../ui/pages/forecast.slint"),
+            include_str!("../../ui/pages/loans.slint"),
+            include_str!("../../ui/pages/taxes.slint"),
+        ] {
+            literal_keys(ui, "I18n.t(", &mut keys);
+        }
         for src in [
             include_str!("../../src/main.rs"),
             include_str!("money.rs"),
@@ -251,6 +276,29 @@ mod tests {
             include_str!("reports.rs"),
             include_str!("goals.rs"),
             include_str!("categories.rs"),
+            include_str!("../../src/ledger_form.rs"),
+            include_str!("../../src/pages/accounts.rs"),
+            include_str!("../../src/pages/import.rs"),
+            include_str!("../../src/pages/household.rs"),
+            include_str!("../../src/pages/forecast.rs"),
+            include_str!("../../src/pages/loans.rs"),
+            include_str!("../../src/pages/taxes.rs"),
+            include_str!("accounts.rs"),
+            include_str!("attachments.rs"),
+            include_str!("bonds.rs"),
+            include_str!("currency.rs"),
+            include_str!("forecast.rs"),
+            include_str!("household.rs"),
+            include_str!("import.rs"),
+            include_str!("loans.rs"),
+            include_str!("mcp.rs"),
+            include_str!("rules.rs"),
+            include_str!("statement.rs"),
+            include_str!("statement/csv.rs"),
+            include_str!("statement/mt940.rs"),
+            include_str!("statement/text.rs"),
+            include_str!("statement/xml.rs"),
+            include_str!("tax.rs"),
         ] {
             literal_keys(src, "tr(", &mut keys);
             literal_keys(src, "trf(", &mut keys);
@@ -263,6 +311,7 @@ mod tests {
         for m in crate::modules::REGISTRY {
             keys.extend([m.name, m.sap, m.description].map(String::from));
         }
+        keys.extend(crate::tax::TAGS.iter().map(|t| t.label.to_string()));
         keys.extend(crate::benchmarks::GROUPS.iter().map(|(_, l)| l.to_string()));
         for r in crate::benchmarks::regions().values() {
             keys.extend([r.name.clone(), r.note.clone()]);

@@ -1,0 +1,384 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme, I18n, T, Muted, Card, Btn, Glass, Kpi, IconChip, Icon, Pill, RowShell, BarList, Bar, PageHeader } from "../common.slint";
+
+export struct HhMember { id: int, name: string, share: string, pct: string }
+// owed: others owe them; settled: balance is zero.
+export struct HhBalance { name: string, text: string, owed: bool, settled: bool }
+export struct HhExpense { date: string, title: string, amount: string, payer: string, parts: string }
+export struct HhSettlement { id: int, date: string, text: string, amount: string }
+
+// Data and callbacks for the page, set from src/pages/household.rs.
+export global HouseholdData {
+    in property <string> month-label;
+    in property <[HhMember]> members;
+    in property <[HhBalance]> balances;
+    in property <[string]> plan; // "Piotr pays Anna 120.00 PLN"
+    in property <[HhExpense]> expenses;
+    in property <[HhSettlement]> settlements;
+    in property <[Bar]> by-person;
+    in property <string> shared-total;
+    in property <string> open-total;
+    in property <string> settled-total;
+    in-out property <int> selected: -1; // member id being edited, -1 = new
+    in-out property <string> form-name;
+    in-out property <string> form-share: "1";
+    callback select(int);
+    callback new-member();
+    callback save();
+    callback delete();
+    callback record-payment(int); // index into `plan`
+    callback delete-settlement(int);
+}
+
+component SectionTitle inherits T {
+    font-size: 16px;
+    font-weight: 600;
+}
+
+component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.line;
+}
+
+component MemberForm inherits VerticalLayout {
+    in property <string> button-text;
+    spacing: 12px;
+    Muted { text: I18n.t("Name"); }
+    LineEdit {
+        text <=> HouseholdData.form-name;
+        placeholder-text: I18n.t("e.g. Anna");
+        accepted => {
+            HouseholdData.save();
+        }
+    }
+    Muted { text: I18n.t("Share weight (1 and 1 = 50/50, 6 and 4 = 60/40)"); }
+    LineEdit {
+        text <=> HouseholdData.form-share;
+        placeholder-text: "1";
+        accepted => {
+            HouseholdData.save();
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        padding-top: 6px;
+        Btn {
+            horizontal-stretch: 1;
+            text: root.button-text;
+            primary: true;
+            has-icon: true;
+            icon: @image-url("../icons/save.svg");
+            clicked => {
+                HouseholdData.save();
+            }
+        }
+        // Two clicks: the first asks, the second deletes (it changes past balances).
+        if HouseholdData.selected >= 0: Btn {
+            danger: true;
+            has-icon: !root.confirm-delete;
+            icon: @image-url("../icons/trash.svg");
+            text: root.confirm-delete ? I18n.t("Delete?") : "";
+            accessible-label: I18n.t("Delete person");
+            clicked => {
+                if root.confirm-delete {
+                    root.confirm-delete = false;
+                    HouseholdData.delete();
+                } else {
+                    root.confirm-delete = true;
+                }
+            }
+        }
+    }
+    property <bool> confirm-delete;
+    changed button-text => {
+        root.confirm-delete = false;
+    }
+}
+
+export component HouseholdPage inherits VerticalLayout {
+    padding: 12px;
+    spacing: 16px;
+    PageHeader {
+        title: I18n.t("Household");
+        subtitle: I18n.t("Shared expenses, who owes whom and settling up");
+        VerticalLayout {
+            alignment: center;
+            Pill {
+                text: HouseholdData.month-label;
+                height: 40px;
+                min-width: 160px;
+            }
+        }
+    }
+
+    // ---------- empty state ----------
+    if HouseholdData.members.length == 0: HorizontalLayout {
+        vertical-stretch: 1;
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Glass {
+                width: 460px;
+                VerticalLayout {
+                    padding: 28px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        alignment: center;
+                        IconChip {
+                            icon: @image-url("../icons/users.svg");
+                            width: 56px;
+                            height: 56px;
+                        }
+                    }
+                    T {
+                        text: I18n.t("Share a budget with the people you live with");
+                        horizontal-alignment: center;
+                        font-size: 18px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    Muted {
+                        text: I18n.t("Mark expenses as shared and HbA splits them by each person's share. It keeps a running balance of who owes whom, so settling up is one click.");
+                        horizontal-alignment: center;
+                    }
+                    Divider { }
+                    MemberForm {
+                        button-text: I18n.t("Add the first person");
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- with members ----------
+    if HouseholdData.members.length > 0: HorizontalLayout {
+        spacing: 16px;
+        Kpi {
+            label: I18n.t("Shared this month");
+            value: HouseholdData.shared-total;
+            icon: @image-url("../icons/users.svg");
+            tone: Theme.accent;
+        }
+        Kpi {
+            label: I18n.t("Still to settle");
+            value: HouseholdData.open-total;
+            icon: @image-url("../icons/wallet.svg");
+            tone: HouseholdData.plan.length > 0 ? Theme.orange : Theme.green;
+        }
+        Kpi {
+            label: I18n.t("Settled this month");
+            value: HouseholdData.settled-total;
+            icon: @image-url("../icons/check.svg");
+            tone: Theme.teal;
+        }
+    }
+    if HouseholdData.members.length > 0: HorizontalLayout {
+        spacing: 16px;
+        vertical-stretch: 1;
+        ScrollView {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                spacing: 16px;
+                alignment: start;
+                Card {
+                    title: I18n.t("Balances");
+                    subtitle: I18n.t("Everything shared so far, minus what was paid back.");
+                    for b in HouseholdData.balances: HorizontalLayout {
+                        spacing: 10px;
+                        height: 32px;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 4px;
+                            background: b.settled ? Theme.muted : b.owed ? Theme.green : Theme.orange;
+                        }
+                        T {
+                            text: b.text;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                    }
+                    if HouseholdData.plan.length > 0: Divider { }
+                    if HouseholdData.plan.length > 0: Muted {
+                        text: I18n.t("To settle up");
+                        font-weight: 700;
+                    }
+                    for line[i] in HouseholdData.plan: HorizontalLayout {
+                        spacing: 10px;
+                        T {
+                            text: line;
+                            font-weight: 600;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        Btn {
+                            text: I18n.t("Record payment");
+                            height: 34px;
+                            has-icon: true;
+                            icon: @image-url("../icons/check.svg");
+                            clicked => {
+                                HouseholdData.record-payment(i);
+                            }
+                        }
+                    }
+                    if HouseholdData.plan.length == 0: Pill {
+                        text: I18n.t("All square. Nobody owes anything.");
+                        tone: Theme.green;
+                        height: 30px;
+                    }
+                }
+                Card {
+                    title: I18n.t("This month by person");
+                    subtitle: I18n.t("Upper bar: share of shared expenses. Lower bar: private spending.");
+                    BarList {
+                        bars: HouseholdData.by-person;
+                    }
+                }
+                Card {
+                    title: I18n.t("Shared expenses this month");
+                    if HouseholdData.expenses.length == 0: Muted {
+                        text: I18n.t("No shared expenses this month. Mark a Ledger posting as shared to split it.");
+                    }
+                    for e in HouseholdData.expenses: VerticalLayout {
+                        spacing: 2px;
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            T {
+                                text: e.title;
+                                font-weight: 600;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            T {
+                                text: e.amount;
+                                font-weight: 700;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Muted {
+                                text: e.date + " · " + e.payer;
+                                font-size: 12px;
+                                wrap: no-wrap;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Muted {
+                                text: e.parts;
+                                font-size: 12px;
+                                wrap: no-wrap;
+                                overflow: elide;
+                                horizontal-alignment: right;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ScrollView {
+            width: 360px;
+            VerticalLayout {
+                spacing: 16px;
+                alignment: start;
+                Card {
+                    title: I18n.t("People");
+                    for m in HouseholdData.members: RowShell {
+                        min-height: 48px;
+                        label: m.name;
+                        selected: m.id == HouseholdData.selected;
+                        activated => {
+                            HouseholdData.select(m.id);
+                        }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                Icon {
+                                    source: @image-url("../icons/users.svg");
+                                    tint: Theme.accent;
+                                }
+                            }
+                            T {
+                                text: m.name;
+                                font-weight: 600;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Pill {
+                                    text: m.pct;
+                                }
+                            }
+                        }
+                    }
+                    Divider { }
+                    HorizontalLayout {
+                        SectionTitle {
+                            text: HouseholdData.selected >= 0 ? I18n.t("Edit person") : I18n.t("Add a person");
+                            horizontal-stretch: 1;
+                        }
+                        if HouseholdData.selected >= 0: Btn {
+                            text: I18n.t("New");
+                            height: 32px;
+                            has-icon: true;
+                            icon: @image-url("../icons/plus.svg");
+                            clicked => {
+                                HouseholdData.new-member();
+                            }
+                        }
+                    }
+                    MemberForm {
+                        button-text: HouseholdData.selected >= 0 ? I18n.t("Save changes") : I18n.t("Add person");
+                    }
+                }
+                Card {
+                    title: I18n.t("Settlements");
+                    if HouseholdData.settlements.length == 0: Muted {
+                        text: I18n.t("No payments recorded yet.");
+                    }
+                    for s in HouseholdData.settlements: HorizontalLayout {
+                        height: 48px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            spacing: 1px;
+                            T {
+                                text: s.text;
+                                font-weight: 600;
+                                font-size: 13px;
+                                overflow: elide;
+                            }
+                            Muted {
+                                text: s.date + " · " + s.amount;
+                                font-size: 11px;
+                                wrap: no-wrap;
+                                overflow: elide;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Btn {
+                                height: 30px;
+                                min-width: 30px;
+                                danger: true;
+                                has-icon: true;
+                                icon: @image-url("../icons/trash.svg");
+                                accessible-label: I18n.t("Delete");
+                                clicked => {
+                                    HouseholdData.delete-settlement(s.id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

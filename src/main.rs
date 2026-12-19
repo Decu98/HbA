@@ -6,8 +6,8 @@
 use hba::err::{Context, Result};
 use hba::i18n::{self, tr, tr_path, trf};
 use hba::{
-    benchmarks, budget, categories, dates, db, goals, ledger, modules, money, recurring, reports,
-    update,
+    accounts, benchmarks, budget, categories, dates, db, goals, ledger, modules, money, recurring,
+    reports, update,
 };
 use rusqlite::Connection;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -15,6 +15,8 @@ use std::{cell::RefCell, rc::Rc};
 
 use hba_ui::*;
 
+mod ledger_form;
+mod pages;
 mod screenshot;
 
 struct App {
@@ -187,11 +189,23 @@ fn refresh(ui: &AppWindow, app: &mut App) -> Result<()> {
     ));
 
     // Bills
-    app.bill_items = recurring::list(&app.conn)?;
+    app.bill_items = recurring::list_all(&app.conn, ui.get_bill_show_finished())?;
+    ui.set_bill_accounts(strings(
+        bill_accounts(&app.conn)?.into_iter().map(|a| a.name),
+    ));
     let to_bill = |b: &recurring::Item| {
         let days = b.next_due.days_since(today);
         let monthly = recurring::monthly_equivalent(b.amount, &b.interval);
+        let finished = b.finished();
         Bill {
+            installment: b.end_count.is_some(),
+            finished,
+            progress: match (b.remaining, b.end_count) {
+                (Some(left), Some(total)) if !finished => {
+                    trf("{0} of {1} left", &[&left, &total]).into()
+                }
+                _ => "".into(),
+            },
             id: b.id as i32,
             name: b.name.clone().into(),
             amount: app.money(b.amount).into(),
@@ -203,29 +217,34 @@ fn refresh(ui: &AppWindow, app: &mut App) -> Result<()> {
             category: tr_path(&b.category).into(),
             group: b.group.clone().into(),
             interval: capitalize(&tr(&b.interval)).into(),
-            next_due: due_label(b.next_due, today).into(),
-            soon: days <= 3,
+            next_due: if finished {
+                tr("Finished").into()
+            } else {
+                due_label(b.next_due, today).into()
+            },
+            soon: days <= 3 && !finished,
             income: b.income,
         }
     };
+    let active: Vec<&recurring::Item> = app.bill_items.iter().filter(|b| !b.finished()).collect();
     ui.set_upcoming(model(
-        app.bill_items
+        active
             .iter()
+            .copied()
             .filter(|b| b.next_due <= today.plus_days(30))
             .take(8)
             .map(to_bill)
             .collect(),
     ));
     ui.set_bills(model(app.bill_items.iter().map(to_bill).collect()));
-    let fixed: i64 = app
-        .bill_items
+    let fixed: i64 = active
         .iter()
         .filter(|b| !b.income)
         .map(|b| recurring::monthly_equivalent(b.amount, &b.interval))
         .sum();
     ui.set_bills_monthly(app.money(fixed).into());
     ui.set_bills_yearly(app.money(fixed * 12).into());
-    ui.set_bills_next(match app.bill_items.first() {
+    ui.set_bills_next(match active.first() {
         Some(b) => format!("{} · {}", b.name, due_label(b.next_due, today)).into(),
         None => "-".into(),
     });
@@ -273,6 +292,47 @@ fn refresh(ui: &AppWindow, app: &mut App) -> Result<()> {
     } else {
         -1.0
     });
+    // Per-person view: the member's share of the plan and their spending (shared share + private).
+    let members = hba::household::list(&app.conn)?;
+    ui.set_budget_members(if members.is_empty() {
+        strings(Vec::<String>::new())
+    } else {
+        strings(std::iter::once(tr("Everyone")).chain(members.iter().map(|m| m.name.clone())))
+    });
+    let member = usize::try_from(ui.get_budget_member() - 1)
+        .ok()
+        .and_then(|i| members.get(i));
+    if member.is_none() {
+        ui.set_budget_member(0);
+    }
+    ui.set_budget_member_note("".into());
+    if let Some(m) = member {
+        let plan = hba::household::budget_by_member(&app.conn)?
+            .into_iter()
+            .find(|p| p.0 == m.id)
+            .map_or(0, |p| p.1);
+        let spend = hba::household::spending_by_member(&app.conn, app.budget_month)?
+            .into_iter()
+            .find(|s| s.member_id == m.id);
+        let (shared, private) = spend.map_or((0, 0), |s| (s.shared_share, s.private));
+        let spent = shared + private;
+        ui.set_budget_planned(app.money(plan).into());
+        ui.set_budget_spent(app.money(spent).into());
+        ui.set_budget_left(app.money((plan - spent).abs()).into());
+        ui.set_budget_over_total(plan > 0 && spent > plan);
+        ui.set_budget_used(if plan > 0 {
+            (spent as f32 / plan as f32).min(1.0)
+        } else {
+            -1.0
+        });
+        ui.set_budget_member_note(
+            trf(
+                "{0}: shared expenses {1} + private {2}. Categories below are the whole household.",
+                &[&m.name, &app.money(shared), &app.money(private)],
+            )
+            .into(),
+        );
+    }
     let expense_ids: Vec<i64> = app
         .cats
         .iter()
@@ -330,6 +390,7 @@ fn refresh(ui: &AppWindow, app: &mut App) -> Result<()> {
     ui.set_ledger_income(app.money(l_income).into());
     ui.set_ledger_expense(app.money(l_expense).into());
     ui.set_ledger_net(app.money(l_income - l_expense).into());
+    ledger_form::refresh(ui, app, today)?;
     ui.set_ledger_days(model(ledger_days(ui, app, today)));
 
     // Benchmarks (last 12 full months up to today)
@@ -415,6 +476,7 @@ fn refresh(ui: &AppWindow, app: &mut App) -> Result<()> {
 
     refresh_goals(ui, app, today)?;
     refresh_categories(ui, app)?;
+    pages::refresh(ui, app)?;
 
     // Reports
     app.saved = reports::saved(&app.conn)?;
@@ -460,6 +522,8 @@ fn cashflow(app: &App, month_from: dates::Date, month_to: dates::Date) -> Result
 
 /// The month's postings, filtered by the search box and kind filter, grouped by day (newest first).
 fn ledger_days(ui: &AppWindow, app: &App, today: dates::Date) -> Vec<LedgerDay> {
+    let accounts = ledger_form::account_names();
+    let with_files = hba::attachments::counts(&app.conn).unwrap_or_default();
     let query = ui.get_ledger_query().trim().to_lowercase();
     let filter = ui.get_ledger_filter(); // 0 all, 1 expenses, 2 income
     let signed = |e: &ledger::Entry| if e.income { e.amount } else { -e.amount };
@@ -470,6 +534,7 @@ fn ledger_days(ui: &AppWindow, app: &App, today: dates::Date) -> Vec<LedgerDay> 
         let text_ok = query.is_empty()
             || tr_path(&e.category).to_lowercase().contains(&query)
             || e.note.to_lowercase().contains(&query)
+            || e.payee.to_lowercase().contains(&query)
             || money::format(e.amount).replace(' ', "").contains(&query);
         if !(kind_ok && text_ok) {
             continue;
@@ -505,6 +570,19 @@ fn ledger_days(ui: &AppWindow, app: &App, today: dates::Date) -> Vec<LedgerDay> 
                                 .to_uppercase()
                                 .into(),
                             balance_negative: e.balance < 0,
+                            payee: e.payee.clone().into(),
+                            account: accounts
+                                .get(&e.account_id)
+                                .cloned()
+                                .unwrap_or_default()
+                                .into(),
+                            orig: e
+                                .orig
+                                .as_ref()
+                                .map(|(v, c)| format!("{} {c}", money::format(*v)))
+                                .unwrap_or_default()
+                                .into(),
+                            attachments: with_files.contains_key(&e.id),
                         })
                         .collect(),
                 ),
@@ -527,6 +605,11 @@ fn form_date(y: i32, m: i32, d: i32) -> Option<dates::Date> {
 fn reset_form(ui: &AppWindow) {
     ui.set_form_amount("".into());
     ui.set_form_note("".into());
+    ui.set_form_payee("".into());
+    ui.set_form_tax(0);
+    ui.set_form_shared(false);
+    ui.set_attach_path("".into());
+    ledger_form::clear_pending();
     ui.set_editing_id(-1);
 }
 
@@ -570,10 +653,28 @@ fn report_range(index: i32, today: dates::Date) -> Option<(dates::Date, dates::D
     })
 }
 
+/// Open accounts a bill can be paid from, in the order of the bill form's account picker.
+fn bill_accounts(conn: &Connection) -> Result<Vec<accounts::Account>> {
+    Ok(accounts::list(conn, dates::today())?
+        .into_iter()
+        .filter(|a| !a.closed)
+        .collect())
+}
+
 /// Fills the bill form from a schedule (or clears it for a new one).
-fn set_bill_form(ui: &AppWindow, app: &App, item: Option<&recurring::Item>) {
+fn set_bill_form(ui: &AppWindow, app: &App, item: Option<&recurring::Item>) -> Result<()> {
+    let accounts = bill_accounts(&app.conn)?;
+    let account_index = |id: i64| accounts.iter().position(|a| a.id == id).unwrap_or(0) as i32;
     match item {
         Some(b) => {
+            ui.set_bill_account(account_index(b.account_id));
+            // update_full counts payments from the new first due date: show what is left.
+            ui.set_bill_count(
+                b.remaining
+                    .map(|n| n.to_string())
+                    .unwrap_or_default()
+                    .into(),
+            );
             let same_kind = app.cats.iter().filter(|c| c.income == b.income);
             ui.set_bill_kind(i32::from(b.income));
             ui.set_bill_cat(
@@ -603,8 +704,11 @@ fn set_bill_form(ui: &AppWindow, app: &App, item: Option<&recurring::Item>) {
             ui.set_bill_m(today.month() as i32);
             ui.set_bill_d(i32::from(today.day()));
             ui.set_bill_editing(-1);
+            ui.set_bill_count("".into());
+            ui.set_bill_account(account_index(db::DEFAULT_ACCOUNT));
         }
     }
+    Ok(())
 }
 
 /// Loads the selected expense category's plan and a 3-month-average suggestion into the plan form.
@@ -710,6 +814,11 @@ fn set_goal_form(ui: &AppWindow, goal: Option<&goals::Goal>) {
             .map_or_else(String::new, |v| money::format(v).replace(' ', ""))
             .into(),
     );
+    ui.set_goal_form_wrapper(
+        goal.and_then(|g| g.wrapper.as_deref())
+            .and_then(|w| hba::tax::WRAPPERS.iter().position(|x| *x == w))
+            .map_or(0, |i| i as i32 + 1),
+    );
     ui.set_contrib_amount("".into());
     ui.set_contrib_note("".into());
     ui.set_contrib_y(today.year());
@@ -771,6 +880,7 @@ fn refresh_goals(ui: &AppWindow, app: &mut App, today: dates::Date) -> Result<()
                     .into(),
                     done,
                     behind: passed && !done,
+                    wrapper: g.wrapper.as_deref().unwrap_or("").to_uppercase().into(),
                 }
             })
             .collect(),
@@ -1044,7 +1154,9 @@ impl Prefs {
 
 fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
-        Some("mcp") => return hba::mcp::serve_stdio(),
+        Some("mcp") => {
+            return hba::mcp::serve_stdio_with(std::env::args().skip(2).any(|a| a == "--read-only"))
+        }
         Some("screenshot") => return screenshot::run(std::env::args().skip(2).collect()),
         _ => {}
     }
@@ -1135,7 +1247,7 @@ fn build_ui(
         show_report(&ui, &mut a, &tr(first.0), &first.1)?;
         ui.set_report_active("b0".into());
         set_form_date(&ui, today);
-        set_bill_form(&ui, &a, None);
+        set_bill_form(&ui, &a, None)?;
         load_plan_form(&ui, &a)?;
         set_goal_form(&ui, None);
         reset_category_form(&ui);
@@ -1154,7 +1266,8 @@ fn build_ui(
             ok
         }
     };
-    let act = Rc::new(act);
+    let act: pages::Act = Rc::new(act);
+    pages::wire(&ui, &act);
 
     macro_rules! on {
         ($setter:ident, |$ui:ident, $app:ident $(, $arg:ident)*| $body:expr) => {{
@@ -1165,51 +1278,26 @@ fn build_ui(
         }};
     }
 
-    on!(on_save_entry, |ui, a| {
-        let date = form_date(ui.get_form_y(), ui.get_form_m(), ui.get_form_d())
-            .context(tr("Choose a date."))?;
-        let income = ui.get_form_kind() == 1;
-        let category = a
-            .cats
-            .iter()
-            .filter(|c| c.income == income)
-            .nth(ui.get_form_cat() as usize)
-            .context(tr("Choose a category."))?
-            .id;
-        let amount = money::parse(&ui.get_form_amount())?;
-        let note = ui.get_form_note();
-        let editing = ui.get_editing_id();
-        let msg = if editing >= 0 {
-            ledger::update(&a.conn, editing.into(), date, amount, category, &note)?;
-            tr("Posting updated.")
-        } else {
-            ledger::add(&a.conn, date, amount, category, &note)?;
-            tr("Posting added.")
-        };
-        reset_form(ui);
-        a.ledger_month = date;
-        Ok(msg)
-    });
-    on!(on_edit_entry, |ui, a, id| {
-        let e = a
-            .ledger_entries
-            .iter()
-            .find(|e| e.id == i64::from(id))
-            .context(tr("This posting no longer exists."))?;
-        let cat_index = a
-            .cats
-            .iter()
-            .filter(|c| c.income == e.income)
-            .position(|c| c.id == e.category_id)
-            .unwrap_or(0);
-        ui.set_form_kind(i32::from(e.income));
-        ui.set_form_cat(cat_index as i32);
-        set_form_date(ui, dates::parse(&e.date)?);
-        ui.set_form_amount(money::format(e.amount).replace(' ', "").into());
-        ui.set_form_note(e.note.clone().into());
-        ui.set_editing_id(id);
-        Ok(String::new())
-    });
+    on!(on_save_entry, |ui, a| ledger_form::save(ui, a));
+    on!(on_edit_entry, |ui, a, id| ledger_form::load(ui, a, id));
+    on!(on_attach_file, |ui, a, path| ledger_form::attach(
+        ui, a, &path
+    ));
+    on!(on_attach_quick, |ui, a, i| ledger_form::attach_quick(
+        ui, a, i
+    ));
+    on!(on_open_attachment, |ui, a, i| ledger_form::open(ui, a, i));
+    on!(on_remove_attachment, |ui, a, i| ledger_form::remove(
+        ui, a, i
+    ));
+    on!(on_convert_to_transfer, |ui, a| ledger_form::convert(ui, a));
+    {
+        let app = app.clone();
+        ui.on_posting_fx(move |amount, code, y, m, d| match app.try_borrow() {
+            Ok(a) => ledger_form::fx_preview(&a, &amount, &code, y, m, d).into(),
+            Err(_) => "".into(),
+        });
+    }
     on!(on_cancel_edit, |ui, _a| {
         reset_form(ui);
         Ok(String::new())
@@ -1221,13 +1309,7 @@ fn build_ui(
     on!(on_ledger_refresh, |_ui, _a| Ok(String::new()));
     on!(on_undo_delete, |ui, a| {
         let e = a.last_deleted.take().context("nothing to undo")?;
-        ledger::add(
-            &a.conn,
-            dates::parse(&e.date)?,
-            e.amount,
-            e.category_id,
-            &e.note,
-        )?;
+        ledger::add_posting(&a.conn, &ledger_form::posting_of(&e)?)?;
         ui.set_can_undo(false);
         Ok(tr("Posting restored."))
     });
@@ -1286,6 +1368,10 @@ fn build_ui(
             }
             id
         };
+        let wrapper = usize::try_from(ui.get_goal_form_wrapper() - 1)
+            .ok()
+            .and_then(|i| hba::tax::WRAPPERS.get(i).copied());
+        goals::set_wrapper(&a.conn, id, wrapper)?;
         ui.set_goal_selected(id as i32);
         Ok(trf("Goal {0} saved.", &[&name.trim()]))
     });
@@ -1321,6 +1407,23 @@ fn build_ui(
         } else {
             trf("{0} withdrawn from the goal.", &[&a.money(amount)])
         })
+    });
+    ui.on_contrib_warning({
+        let app = app.clone();
+        move |goal, amount, dir, year| {
+            // try_borrow: a binding may be evaluated while an action holds the state.
+            let (Ok(a), Ok(extra)) = (app.try_borrow(), money::parse(&amount)) else {
+                return "".into();
+            };
+            if dir != 0 || goal < 0 {
+                return "".into();
+            }
+            goals::limit_warning(&a.conn, goal.into(), year, extra)
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .into()
+        }
     });
     on!(on_contrib_delete, |_ui, a, id| {
         goals::delete_contribution(&a.conn, id.into())?;
@@ -1493,9 +1596,21 @@ fn build_ui(
             .context(tr("Choose a date."))?;
         let amount = money::parse(&ui.get_bill_amount())?;
         let name = ui.get_bill_name();
+        let count = ui.get_bill_count();
+        let end_count = match count.trim() {
+            "" => None,
+            n => Some(
+                n.parse::<i64>()
+                    .ok()
+                    .context(tr("Enter the number of payments as a whole number."))?,
+            ),
+        };
+        let account = bill_accounts(&a.conn)?
+            .get(ui.get_bill_account().max(0) as usize)
+            .map_or(db::DEFAULT_ACCOUNT, |acc| acc.id);
         let editing = ui.get_bill_editing();
         if editing >= 0 {
-            recurring::update(
+            recurring::update_full(
                 &a.conn,
                 editing.into(),
                 &name,
@@ -1503,12 +1618,16 @@ fn build_ui(
                 category,
                 interval,
                 due,
+                end_count,
+                account,
             )?;
         } else {
-            recurring::add(&a.conn, &name, amount, category, interval, due)?;
+            recurring::add_full(
+                &a.conn, &name, amount, category, interval, due, end_count, account,
+            )?;
         }
         let n = recurring::post_due(&a.conn, dates::today())?;
-        set_bill_form(ui, a, None);
+        set_bill_form(ui, a, None)?;
         Ok(if editing >= 0 {
             tr("Recurring payment updated.")
         } else {
@@ -1524,17 +1643,18 @@ fn build_ui(
             .iter()
             .find(|b| b.id == i64::from(id))
             .context(tr("This payment no longer exists."))?;
-        set_bill_form(ui, a, Some(item));
+        set_bill_form(ui, a, Some(item))?;
         Ok(String::new())
     });
     on!(on_bill_cancel, |ui, a| {
-        set_bill_form(ui, a, None);
+        set_bill_form(ui, a, None)?;
         Ok(String::new())
     });
+    on!(on_bill_refresh, |_ui, _a| Ok(String::new()));
     on!(on_bill_delete, |ui, a, id| {
         recurring::delete(&a.conn, id.into())?;
         if ui.get_bill_editing() == id {
-            set_bill_form(ui, a, None);
+            set_bill_form(ui, a, None)?;
         }
         Ok(tr(
             "Recurring payment removed; past postings stay in the ledger.",

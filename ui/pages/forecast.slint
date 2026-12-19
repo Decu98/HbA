@@ -1,0 +1,505 @@
+import { LineEdit, ComboBox, ScrollView } from "std-widgets.slint";
+import { Theme, I18n, Cal, T, Muted, Icon, IconChip, Glass, Card, Kpi, Segmented, PageHeader, Pill } from "../common.slint";
+
+export struct ForecastItem { date: string, name: string, amount: string, income: bool, installment: bool, balance: string, negative: bool }
+// One per day of the shown calendar month (index = day - 1).
+export struct ForecastMark { label: string, income: bool, expense: bool, total: string, items: [ForecastItem] }
+
+// Data and callbacks for the page, set from src/pages/forecast.rs.
+export global ForecastData {
+    in-out property <int> range; // 0: 30, 1: 60, 2: 90 days
+    in property <[string]> accounts; // "All accounts" first
+    in-out property <int> account;
+    in-out property <string> threshold;
+    in property <string> currency;
+    in property <string> today-balance;
+    in property <string> low-balance;
+    in property <string> low-date;
+    in property <bool> low-negative;
+    in property <string> end-balance;
+    in property <string> end-label;
+    in property <bool> end-negative;
+    in property <string> warning; // empty = no warning
+    // Chart: SVG path commands in a 1000 x 100 viewbox; y positions are 0..1 from the top.
+    in property <string> line;
+    in property <string> area;
+    in property <float> zero-y: -1; // the warning level (0 by default); < 0 hides it
+    in property <float> low-x;
+    in property <float> low-y;
+    in property <string> top-label;
+    in property <string> bottom-label;
+    in property <[string]> x-labels;
+    // Bills calendar
+    in property <int> cal-y;
+    in property <int> cal-m;
+    in property <int> cal-rows: 6; // weeks the month spans
+    in property <[ForecastMark]> marks;
+    in-out property <int> cal-day; // selected day of the shown month, 0 = none
+    in property <[ForecastItem]> upcoming;
+    callback changed();
+    callback cal-shift(int);
+}
+
+component ItemRow inherits Rectangle {
+    in property <ForecastItem> item;
+    in property <bool> show-balance: true;
+    min-height: 48px;
+    border-radius: 12px;
+    background: rt.has-hover ? Theme.line : transparent;
+    accessible-role: list-item;
+    accessible-label: root.item.date + ", " + root.item.name + ", " + root.item.amount;
+    rt := TouchArea { }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 12px;
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px;
+            background: root.item.income ? Theme.green : root.item.installment ? Theme.teal : Theme.orange;
+        }
+        if root.show-balance: T {
+            text: root.item.date;
+            width: 92px;
+            font-size: 12px;
+            color: Theme.muted;
+            overflow: elide;
+        }
+        T {
+            text: root.item.name;
+            horizontal-stretch: 1;
+            font-weight: 600;
+            overflow: elide;
+        }
+        if root.item.installment: Pill {
+            height: 20px;
+            y: (parent.height - self.height) / 2;
+            text: I18n.t("Installment");
+            tone: Theme.teal;
+        }
+        T {
+            text: root.item.amount;
+            font-weight: 700;
+            horizontal-alignment: right;
+            color: root.item.income ? Theme.green : Theme.text;
+        }
+        if root.show-balance: T {
+            text: root.item.balance;
+            width: 110px;
+            font-size: 12px;
+            horizontal-alignment: right;
+            color: root.item.negative ? Theme.red : Theme.muted;
+        }
+    }
+}
+
+export component ForecastPage inherits VerticalLayout {
+    padding: 12px;
+    spacing: 16px;
+
+    PageHeader {
+        title: I18n.t("Cash-flow forecast");
+        subtitle: I18n.t("Projected balance from your bills, installments and income schedules.");
+        VerticalLayout {
+            alignment: center;
+            ComboBox {
+                width: 180px;
+                min-height: 40px;
+                model: ForecastData.accounts;
+                current-index <=> ForecastData.account;
+                selected => {
+                    ForecastData.changed();
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Segmented {
+                width: 240px;
+                items: [I18n.t("30 days"), I18n.t("60 days"), I18n.t("90 days")];
+                current <=> ForecastData.range;
+                changed(i) => {
+                    ForecastData.changed();
+                }
+            }
+        }
+    }
+
+    if ForecastData.warning != "": Rectangle {
+        height: 48px;
+        border-radius: 14px;
+        background: Theme.red.with-alpha(0.14);
+        border-width: 1px;
+        border-color: Theme.red.with-alpha(0.4);
+        accessible-role: text;
+        accessible-label: ForecastData.warning;
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: @image-url("../icons/expense.svg");
+                    tint: Theme.red;
+                }
+            }
+            T {
+                text: ForecastData.warning;
+                color: Theme.red;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 16px;
+        Kpi {
+            label: I18n.t("Balance today");
+            value: ForecastData.today-balance;
+            icon: @image-url("../icons/wallet.svg");
+            tone: Theme.accent;
+        }
+        Kpi {
+            label: I18n.t("Lowest balance") + (ForecastData.low-date != "" ? " · " + ForecastData.low-date : "");
+            value: ForecastData.low-balance;
+            icon: @image-url("../icons/expense.svg");
+            tone: ForecastData.low-negative ? Theme.red : Theme.orange;
+        }
+        Kpi {
+            label: ForecastData.end-label;
+            value: ForecastData.end-balance;
+            icon: @image-url("../icons/calendar.svg");
+            tone: ForecastData.end-negative ? Theme.red : Theme.teal;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 16px;
+        vertical-stretch: 1;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 16px;
+            // ---- projected balance ----
+            Glass {
+                vertical-stretch: 1;
+                min-height: 180px;
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        T {
+                            text: I18n.t("Projected balance");
+                            font-size: 16px;
+                            font-weight: 600;
+                            horizontal-stretch: 1;
+                        }
+                        Muted {
+                            text: I18n.t("Warn below");
+                            wrap: no-wrap;
+                        }
+                        LineEdit {
+                            width: 110px;
+                            height: 40px;
+                            text <=> ForecastData.threshold;
+                            placeholder-text: "0.00";
+                            accepted => {
+                                ForecastData.changed();
+                            }
+                            edited => {
+                                ForecastData.changed();
+                            }
+                        }
+                        Muted {
+                            text: ForecastData.currency;
+                            wrap: no-wrap;
+                        }
+                    }
+                    HorizontalLayout {
+                        vertical-stretch: 1;
+                        spacing: 10px;
+                        VerticalLayout {
+                            width: 96px;
+                            T {
+                                text: ForecastData.top-label;
+                                font-size: 11px;
+                                color: Theme.muted;
+                                horizontal-alignment: right;
+                                vertical-alignment: top;
+                            }
+                            Rectangle { vertical-stretch: 1; }
+                            T {
+                                text: ForecastData.bottom-label;
+                                font-size: 11px;
+                                color: Theme.muted;
+                                horizontal-alignment: right;
+                                vertical-alignment: bottom;
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 8px;
+                            clip: true;
+                            // grid lines
+                            for i in 3: Rectangle {
+                                y: parent.height * (i + 1) / 4;
+                                height: 1px;
+                                background: Theme.line;
+                            }
+                            Path {
+                                width: 100%;
+                                height: 100%;
+                                viewbox-width: 1000;
+                                viewbox-height: 100;
+                                fit: fill;
+                                commands: ForecastData.area;
+                                fill: @linear-gradient(180deg, Theme.accent.with-alpha(0.35) 0%, Theme.accent.with-alpha(0.02) 100%);
+                            }
+                            if ForecastData.zero-y >= 0: Rectangle {
+                                y: parent.height * ForecastData.zero-y;
+                                height: 1.5px;
+                                background: Theme.red.with-alpha(0.7);
+                            }
+                            Path {
+                                width: 100%;
+                                height: 100%;
+                                viewbox-width: 1000;
+                                viewbox-height: 100;
+                                fit: fill;
+                                commands: ForecastData.line;
+                                stroke: Theme.accent-gradient;
+                                stroke-width: 2.5px;
+                                stroke-line-join: round;
+                            }
+                            Rectangle {
+                                x: parent.width * ForecastData.low-x - self.width / 2;
+                                y: parent.height * ForecastData.low-y - self.height / 2;
+                                width: 12px;
+                                height: 12px;
+                                border-radius: 6px;
+                                background: ForecastData.low-negative ? Theme.red : Theme.orange;
+                                border-width: 2px;
+                                border-color: Colors.white;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 106px;
+                        for l[i] in ForecastData.x-labels: T {
+                            text: l;
+                            horizontal-stretch: 1;
+                            font-size: 11px;
+                            color: Theme.muted;
+                            horizontal-alignment: i == 0 ? left : i == ForecastData.x-labels.length - 1 ? right : center;
+                        }
+                    }
+                }
+            }
+            // ---- next 14 days ----
+            Glass {
+                vertical-stretch: 1;
+                min-height: 100px;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        T {
+                            text: I18n.t("Next 14 days");
+                            font-size: 16px;
+                            font-weight: 600;
+                            horizontal-stretch: 1;
+                        }
+                        Muted {
+                            text: I18n.t("Balance after");
+                            wrap: no-wrap;
+                        }
+                    }
+                    if ForecastData.upcoming.length == 0: Muted {
+                        vertical-stretch: 1;
+                        text: I18n.t("Nothing scheduled in the next 14 days.");
+                        horizontal-alignment: center;
+                    }
+                    if ForecastData.upcoming.length > 0: ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            alignment: start;
+                            for it in ForecastData.upcoming: ItemRow { item: it; }
+                        }
+                    }
+                }
+            }
+        }
+        // ---- bills calendar ----
+        Glass {
+            horizontal-stretch: 0.6;
+            min-width: 300px;
+            max-width: 380px;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        border-radius: 10px;
+                        background: prev.has-hover ? Theme.accent-soft : Theme.surface-alt.with-alpha(0.6);
+                        accessible-role: button;
+                        accessible-label: I18n.t("Previous month");
+                        accessible-action-default => {
+                            ForecastData.cal-shift(-1);
+                        }
+                        prev := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                ForecastData.cal-shift(-1);
+                            }
+                        }
+                        Icon {
+                            source: @image-url("../icons/chevron-left.svg");
+                            width: 16px;
+                            height: 16px;
+                        }
+                    }
+                    T {
+                        text: Cal.title(ForecastData.cal-y, ForecastData.cal-m, I18n.revision);
+                        horizontal-stretch: 1;
+                        horizontal-alignment: center;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+                    Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        border-radius: 10px;
+                        background: next.has-hover ? Theme.accent-soft : Theme.surface-alt.with-alpha(0.6);
+                        accessible-role: button;
+                        accessible-label: I18n.t("Next month");
+                        accessible-action-default => {
+                            ForecastData.cal-shift(1);
+                        }
+                        next := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                ForecastData.cal-shift(1);
+                            }
+                        }
+                        Icon {
+                            source: @image-url("../icons/chevron-right.svg");
+                            width: 16px;
+                            height: 16px;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    for name in Cal.weekdays: T {
+                        horizontal-stretch: 1;
+                        text: name;
+                        horizontal-alignment: center;
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.muted;
+                    }
+                }
+                grid := Rectangle {
+                    property <[int]> days: Cal.days(ForecastData.cal-y, ForecastData.cal-m);
+                    property <length> cell-h: 42px;
+                    height: self.cell-h * ForecastData.cal-rows;
+                    for d[i] in self.days: Rectangle {
+                        x: Math.mod(i, 7) * grid.width / 7;
+                        y: Math.floor(i / 7) * grid.cell-h;
+                        width: grid.width / 7;
+                        height: parent.cell-h;
+                        if d > 0: cellr := Rectangle {
+                            property <ForecastMark> mark: ForecastData.marks[d - 1];
+                            property <bool> selected: d == ForecastData.cal-day;
+                            property <bool> today: d == Cal.today-d && ForecastData.cal-m == Cal.today-m && ForecastData.cal-y == Cal.today-y;
+                            x: 2px;
+                            y: 2px;
+                            width: parent.width - 4px;
+                            height: parent.height - 4px;
+                            border-radius: 10px;
+                            background: self.selected ? Theme.accent-soft : dt.has-hover ? Theme.line : transparent;
+                            border-width: self.selected || self.today ? 1.5px : 0px;
+                            border-color: Theme.accent;
+                            accessible-role: button;
+                            accessible-label: d + " " + Cal.title(ForecastData.cal-y, ForecastData.cal-m, I18n.revision) + (self.mark.total != "" ? ", " + self.mark.total : "");
+                            accessible-action-default => {
+                                ForecastData.cal-day = d;
+                            }
+                            dt := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    ForecastData.cal-day = d;
+                                }
+                            }
+                            VerticalLayout {
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+                                spacing: 1px;
+                                T {
+                                    text: d;
+                                    horizontal-alignment: center;
+                                    font-size: 12px;
+                                    font-weight: cellr.today ? 700 : 500;
+                                    color: cellr.today ? Theme.accent : Theme.text;
+                                }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    spacing: 3px;
+                                    height: 6px;
+                                    if cellr.mark.income: Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: Theme.green;
+                                    }
+                                    if cellr.mark.expense: Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: Theme.orange;
+                                    }
+                                }
+                                T {
+                                    text: cellr.mark.total;
+                                    horizontal-alignment: center;
+                                    font-size: 9px;
+                                    color: cellr.mark.income && !cellr.mark.expense ? Theme.green : Theme.muted;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line;
+                }
+                if ForecastData.cal-day > 0: T {
+                    text: ForecastData.marks[ForecastData.cal-day - 1].label;
+                    font-weight: 600;
+                    font-size: 13px;
+                }
+                if ForecastData.cal-day == 0: Muted { text: I18n.t("Pick a day to see its payments."); }
+                if ForecastData.cal-day > 0 && ForecastData.marks[ForecastData.cal-day - 1].items.length == 0: Muted { text: I18n.t("No payments on this day."); }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        for it in ForecastData.marks[ForecastData.cal-day - 1].items: ItemRow {
+                            item: it;
+                            show-balance: false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -10,7 +10,7 @@ use slint::platform::{Platform, WindowAdapter, WindowEvent};
 use slint::ComponentHandle;
 use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
-pub const USAGE: &str = "usage: hba screenshot --out FILE.png [--page dashboard|ledger|budget|recurring|benchmarks|reports|goals|categories|settings] \
+pub const USAGE: &str = "usage: hba screenshot --out FILE.png [--page dashboard|ledger|budget|recurring|benchmarks|reports|goals|categories|accounts|import|household|forecast|loans|taxes|settings] \
 [--theme dark|light] [--lang en|pl|de|es|fr|uk] [--glass on|off] [--strength 0-100] [--size 1320x860] \
 [--scale 1.0] [--open date-picker] [--sample]";
 
@@ -23,6 +23,12 @@ pub const PAGES: &[&str] = &[
     "reports",
     "goals",
     "categories",
+    "accounts",
+    "import",
+    "household",
+    "forecast",
+    "loans",
+    "taxes",
     "settings",
 ];
 
