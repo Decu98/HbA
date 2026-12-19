@@ -1,7 +1,9 @@
 name: release
 
-# Releases are made only from main (i.e. after a PR is merged). Bump `version` in Cargo.toml in the
-# PR to ship a new version; pushes that keep an already-released version stop after the version job.
+# Releases are made only from main (i.e. after a PR is merged), automatically: every merge that
+# changes the app (src/, core/, ui/, Cargo.*) since the last release ships the next version.
+# That is the Cargo.toml version if it was bumped past the last release (for minor/major
+# releases), otherwise the last release's patch + 1. Docs/CI-only merges release nothing.
 # No fmt/clippy/test here: the main ruleset already requires `ci-ok` on an up-to-date branch.
 on:
   push:
@@ -23,16 +25,16 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
       exists: ${{ steps.v.outputs.exists }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - id: v
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          if gh release view "v$version" >/dev/null 2>&1; then echo "exists=true"; else echo "exists=false"; fi >> "$GITHUB_OUTPUT"
+        run: bash .github/next-version.sh >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
@@ -64,6 +66,11 @@ jobs:
       - name: Linux build dependencies (Slint)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      # Stamp the release version into the build (the app compares it with GitHub's latest
+      # release). Only the workspace's own version lines change, so --locked stays meaningful.
+      - name: Set version ${{ needs.version.outputs.version }}
+        shell: bash
+        run: bash .github/next-version.sh stamp "${{ needs.version.outputs.version }}"
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - run: bash .github/restore-mtime.sh record
         shell: bash
