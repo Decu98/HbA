@@ -22,6 +22,8 @@ pub struct Entry {
     pub paid_by: Option<i64>,
     pub shared: bool,
     pub tax_tag: Option<String>,
+    /// Original amount and currency of a foreign-currency posting (`amount` is converted).
+    pub orig: Option<(i64, String)>,
 }
 
 /// Every field of a posting, for adding or updating one.
@@ -39,6 +41,9 @@ pub struct Posting {
     pub paid_by: Option<i64>,
     pub shared: bool,
     pub tax_tag: Option<String>,
+    /// Original amount and currency when entered in a foreign currency; `amount` is then the
+    /// converted value (see `currency::to_base`).
+    pub orig: Option<(i64, String)>,
 }
 
 impl Posting {
@@ -54,6 +59,7 @@ impl Posting {
             paid_by: None,
             shared: false,
             tax_tag: None,
+            orig: None,
         }
     }
 }
@@ -63,8 +69,9 @@ pub fn add_posting(conn: &Connection, p: &Posting) -> Result<Option<i64>> {
     ensure!(p.amount > 0, tr("Amount must be greater than zero."));
     let n = conn.execute(
         "INSERT OR IGNORE INTO transactions
-             (date, amount, category_id, note, account_id, payee, import_id, paid_by, shared, tax_tag)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             (date, amount, category_id, note, account_id, payee, import_id, paid_by, shared, tax_tag,
+              orig_amount, orig_currency)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             crate::dates::fmt(p.date),
             p.amount,
@@ -75,7 +82,9 @@ pub fn add_posting(conn: &Connection, p: &Posting) -> Result<Option<i64>> {
             p.import_id,
             p.paid_by,
             p.shared,
-            p.tax_tag
+            p.tax_tag,
+            p.orig.as_ref().map(|o| o.0),
+            p.orig.as_ref().map(|o| o.1.as_str())
         ],
     )?;
     Ok((n == 1).then(|| conn.last_insert_rowid()))
@@ -86,8 +95,9 @@ pub fn update_posting(conn: &Connection, id: i64, p: &Posting) -> Result<()> {
     ensure!(p.amount > 0, tr("Amount must be greater than zero."));
     let changed = conn.execute(
         "UPDATE transactions SET date = ?1, amount = ?2, category_id = ?3, note = ?4, account_id = ?5,
-             payee = ?6, paid_by = ?7, shared = ?8, tax_tag = ?9
-         WHERE id = ?10",
+             payee = ?6, paid_by = ?7, shared = ?8, tax_tag = ?9, orig_amount = ?10,
+             orig_currency = ?11
+         WHERE id = ?12",
         params![
             crate::dates::fmt(p.date),
             p.amount,
@@ -98,6 +108,8 @@ pub fn update_posting(conn: &Connection, id: i64, p: &Posting) -> Result<()> {
             p.paid_by,
             p.shared,
             p.tax_tag,
+            p.orig.as_ref().map(|o| o.0),
+            p.orig.as_ref().map(|o| o.1.as_str()),
             id
         ],
     )?;
@@ -154,7 +166,8 @@ pub fn list(conn: &Connection, from: Date, to: Date) -> Result<Vec<Entry>> {
              SELECT t.id, t.date, t.amount, c.id, {}, c.grp, c.kind = 'income', t.note,
                     SUM(CASE WHEN c.kind = 'income' THEN t.amount ELSE -t.amount END)
                         OVER (ORDER BY t.date, t.id) AS balance,
-                    COALESCE(t.account_id, 1), t.payee, t.paid_by, t.shared, t.tax_tag
+                    COALESCE(t.account_id, 1), t.payee, t.paid_by, t.shared, t.tax_tag,
+                    t.orig_amount, t.orig_currency
              FROM transactions t JOIN categories c ON c.id = t.category_id
                   LEFT JOIN categories p ON p.id = c.parent_id
          ) WHERE date BETWEEN ?1 AND ?2 ORDER BY date DESC, id DESC",
@@ -178,6 +191,13 @@ pub fn list(conn: &Connection, from: Date, to: Date) -> Result<Vec<Entry>> {
                 paid_by: r.get(11)?,
                 shared: r.get(12)?,
                 tax_tag: r.get(13)?,
+                orig: match (
+                    r.get::<_, Option<i64>>(14)?,
+                    r.get::<_, Option<String>>(15)?,
+                ) {
+                    (Some(a), Some(c)) => Some((a, c)),
+                    _ => None,
+                },
             })
         },
     )?;

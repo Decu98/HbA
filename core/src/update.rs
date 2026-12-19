@@ -56,7 +56,7 @@ fn bin_name() -> &'static str {
     }
 }
 
-fn run_curl(args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn run_curl(args: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("curl").args(args).output().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             error!(NO_CURL)

@@ -9,6 +9,7 @@ pub mod bonds;
 pub mod budget;
 pub mod categories;
 pub mod codec;
+pub mod currency;
 pub mod dates;
 pub mod db;
 pub mod demo;

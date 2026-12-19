@@ -102,7 +102,9 @@ CREATE TABLE accounts (
     opening_balance INTEGER NOT NULL DEFAULT 0,
     -- NULL: shared by the household; otherwise private to that member
     owner_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
-    closed INTEGER NOT NULL DEFAULT 0
+    closed INTEGER NOT NULL DEFAULT 0,
+    -- ISO 4217 code of a foreign-currency account; '' = the app's currency
+    currency TEXT NOT NULL DEFAULT ''
 );
 INSERT INTO accounts (id, name, kind) VALUES (1, 'Main account', 'checking');
 
@@ -115,6 +117,10 @@ ALTER TABLE transactions ADD COLUMN paid_by INTEGER REFERENCES members(id) ON DE
 ALTER TABLE transactions ADD COLUMN shared INTEGER NOT NULL DEFAULT 0;
 -- PIT deduction kind (e.g. 'internet', 'thermo', 'donation', 'rehab', 'ikze'), NULL if none
 ALTER TABLE transactions ADD COLUMN tax_tag TEXT;
+-- Foreign-currency postings: `amount` is always in the app's currency (converted at the NBP rate
+-- of the day), so every total stays one currency; the original amount is kept alongside.
+ALTER TABLE transactions ADD COLUMN orig_amount INTEGER;
+ALTER TABLE transactions ADD COLUMN orig_currency TEXT;
 CREATE INDEX ix_transactions_account ON transactions(account_id, date);
 CREATE UNIQUE INDEX ix_transactions_import ON transactions(account_id, import_id) WHERE import_id IS NOT NULL;
 
@@ -127,6 +133,8 @@ CREATE TABLE transfers (
     amount INTEGER NOT NULL CHECK (amount > 0),
     note TEXT NOT NULL DEFAULT '',
     import_id TEXT,
+    -- amount arriving on `to_account` when its currency differs (NULL = same as `amount`)
+    to_amount INTEGER CHECK (to_amount IS NULL OR to_amount > 0),
     CHECK (from_account != to_account)
 );
 CREATE INDEX ix_transfers_date ON transfers(date);
@@ -213,6 +221,14 @@ CREATE TABLE bonds (
 );
 -- Year-on-year CPI per month (GUS), in basis points, for inflation-indexed bonds.
 CREATE TABLE cpi (month TEXT PRIMARY KEY, yoy_bp INTEGER NOT NULL);
+
+-- NBP mid rates (table A) cache: PLN per 1 unit of `currency`, times 1 000 000.
+CREATE TABLE fx_rates (
+    currency TEXT NOT NULL,
+    date TEXT NOT NULL,
+    rate_e6 INTEGER NOT NULL CHECK (rate_e6 > 0),
+    PRIMARY KEY (currency, date)
+);
 "#,
 ];
 
