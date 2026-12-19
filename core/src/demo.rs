@@ -130,7 +130,52 @@ pub fn seed(conn: &Connection, today: Date) -> Result<()> {
 }
 
 /// Sample data for the Accounts & net worth page (screenshots, `--sample`).
-fn seed_accounts(_conn: &Connection, _today: Date) -> Result<()> {
+fn seed_accounts(conn: &Connection, today: Date) -> Result<()> {
+    use crate::accounts;
+    let savings = accounts::add(conn, "Savings account", "savings", 15_000_00, None)?;
+    let card = accounts::add(conn, "Visa card", "credit", 0, None)?;
+    let cash = accounts::add(conn, "Cash wallet", "cash", 300_00, None)?;
+    let eur = accounts::add(conn, "Revolut EUR", "checking", 850_00, None)?;
+    accounts::set_currency(conn, eur, "EUR")?;
+    // A daily EUR rate for the past ~13 months, so screenshots never need the network.
+    let rates: Vec<(Date, i64)> = (0..400)
+        .map(|back| (today.plus_days(-back), 4_250_000 + (back * 7919 % 60_000)))
+        .collect();
+    crate::currency::store(conn, "EUR", &rates)?;
+    for (account, notes) in [
+        (card, &["Pizza night", "Winter jacket", "Netflix"][..]),
+        (cash, &["Market", "Flat white"][..]),
+    ] {
+        for note in notes {
+            conn.execute(
+                "UPDATE transactions SET account_id = ?1 WHERE note = ?2",
+                rusqlite::params![account, note],
+            )?;
+        }
+    }
+    let dining = db::categories(conn)?
+        .into_iter()
+        .find(|c| c.name == "Restaurants & takeaway")
+        .context("category Restaurants & takeaway")?
+        .id;
+    let date = today.plus_days(-6);
+    let mut p = ledger::Posting::new(date, 0, dining, "Tapas in Lisbon");
+    p.account_id = eur;
+    p.payee = "Taberna da Rua".into();
+    p.amount = crate::currency::to_base(conn, 38_50, "EUR", date)?;
+    p.orig = Some((38_50, "EUR".into()));
+    ledger::add_posting(conn, &p)?;
+    let main = db::DEFAULT_ACCOUNT;
+    accounts::add_transfer(
+        conn,
+        today.plus_days(-12),
+        main,
+        card,
+        1_500_00,
+        "Card repayment",
+    )?;
+    accounts::add_transfer(conn, today.plus_days(-3), main, cash, 400_00, "ATM")?;
+    accounts::add_transfer(conn, today.plus_days(-40), main, savings, 2_000_00, "")?;
     Ok(())
 }
 

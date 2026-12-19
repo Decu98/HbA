@@ -638,21 +638,22 @@ export component Segmented inherits Rectangle {
     }
 }
 
-export struct LedgerRow { id: int, category: string, group: string, note: string, amount: string, income: bool, balance: string, balance-negative: bool }
+export struct LedgerRow { id: int, category: string, group: string, note: string, amount: string, income: bool, balance: string, balance-negative: bool, payee: string, account: string, orig: string, attachments: bool }
 export struct LedgerDay { label: string, total: string, rows: [LedgerRow] }
 
-// One posting: category icon, name + note, signed amount, edit/delete actions. Click = edit.
+// One posting: category icon, name + payee + note, signed amount, edit/delete actions. Click = edit.
 export component LedgerRowView inherits Rectangle {
     in property <LedgerRow> entry;
     in property <bool> selected;
+    in property <bool> compact; // narrow window: leave out the account tag
     callback edit;
     callback delete;
-    height: 60px;
+    min-height: 60px;
     border-radius: 14px;
     background: root.selected ? Theme.accent-soft : touch.has-hover ? Theme.line : transparent;
     animate background { duration: 120ms; }
     accessible-role: button;
-    accessible-label: root.entry.category + ", " + root.entry.amount + (root.entry.note != "" ? ", " + root.entry.note : "");
+    accessible-label: root.entry.category + ", " + root.entry.amount + (root.entry.payee != "" ? ", " + root.entry.payee : "") + (root.entry.note != "" ? ", " + root.entry.note : "");
     accessible-action-default => {
         root.edit();
     }
@@ -666,6 +667,8 @@ export component LedgerRowView inherits Rectangle {
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
+        padding-top: 6px;
+        padding-bottom: 6px;
         spacing: 12px;
         VerticalLayout {
             alignment: center;
@@ -678,9 +681,52 @@ export component LedgerRowView inherits Rectangle {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
-            T {
-                text: root.entry.category;
-                font-weight: 600;
+            HorizontalLayout {
+                spacing: 6px;
+                T {
+                    text: root.entry.category;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                if root.entry.attachments: VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        source: @image-url("icons/paperclip.svg");
+                        tint: Theme.muted;
+                        width: 14px;
+                        height: 14px;
+                        accessible-role: image;
+                        accessible-label: I18n.t("Has attachments");
+                    }
+                }
+                if root.entry.account != "" && !root.compact: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 18px;
+                        border-radius: 6px;
+                        background: Theme.line;
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            T {
+                                text: root.entry.account;
+                                font-size: 10px;
+                                font-weight: 600;
+                                color: Theme.muted;
+                                vertical-alignment: center;
+                                wrap: no-wrap;
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+            if root.entry.payee != "": T {
+                text: root.entry.payee;
+                font-size: 12px;
+                wrap: no-wrap;
                 overflow: elide;
             }
             if root.entry.note != "": Muted {
@@ -699,6 +745,12 @@ export component LedgerRowView inherits Rectangle {
                 font-size: 15px;
                 font-weight: 700;
                 color: root.entry.income ? Theme.green : Theme.text;
+            }
+            if root.entry.orig != "": T {
+                text: root.entry.orig;
+                horizontal-alignment: right;
+                font-size: 11px;
+                color: Theme.muted;
             }
             T {
                 text: root.entry.balance;
