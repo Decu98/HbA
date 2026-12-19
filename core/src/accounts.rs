@@ -66,10 +66,13 @@ pub struct NetWorth {
     pub unconverted: Vec<String>,
 }
 
-/// Balance of account `a` up to and including `?1`.
+/// Balance of account `a` up to and including `?1`, in the account's own currency: a posting's
+/// original amount counts only when it is in that currency (a EUR card payment on a PLN account
+/// moves the PLN amount).
 const BALANCE_SQL: &str = "a.opening_balance
-    + COALESCE((SELECT SUM(CASE WHEN c.kind = 'income' THEN COALESCE(t.orig_amount, t.amount)
-                                ELSE -COALESCE(t.orig_amount, t.amount) END)
+    + COALESCE((SELECT SUM(CASE WHEN c.kind = 'income' THEN 1 ELSE -1 END
+                           * CASE WHEN a.currency != '' AND t.orig_currency = a.currency
+                                  THEN t.orig_amount ELSE t.amount END)
                 FROM transactions t JOIN categories c ON c.id = t.category_id
                 WHERE COALESCE(t.account_id, 1) = a.id AND t.date <= ?1), 0)
     + COALESCE((SELECT SUM(COALESCE(to_amount, amount)) FROM transfers WHERE to_account = a.id AND date <= ?1), 0)

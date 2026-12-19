@@ -423,44 +423,9 @@ fn name_of(names: &[(i64, String)], id: Option<i64>) -> Value {
     json!(id.and_then(|id| names.iter().find(|n| n.0 == id).map(|n| n.1.clone())))
 }
 
-/// Parses a statement file into rows.
-/// shortcut: minimal generic CSV (header with Date and Amount, optional Payee/Description/Id; comma
-/// or semicolon, no quoting) until the parsers land: then call
-/// `statement::parse(bytes, statement::Preset::Auto)` here instead.
+/// Parses a statement file (bank CSV presets, MT940, CAMT.053, OFX) into rows.
 fn parse_statement(bytes: &[u8]) -> Result<Vec<statement::Row>> {
-    let text = String::from_utf8_lossy(bytes);
-    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let header = lines.next().context("the file is empty")?;
-    let sep = if header.contains(';') { ';' } else { ',' };
-    let cols: Vec<String> = header
-        .split(sep)
-        .map(|c| c.trim().to_ascii_lowercase())
-        .collect();
-    let col = |names: &[&str]| cols.iter().position(|c| names.contains(&c.as_str()));
-    let date = col(&["date"]).context("unrecognised file format: no Date column")?;
-    let amount = col(&["amount"]).context("unrecognised file format: no Amount column")?;
-    let (payee, description, bank_id) = (
-        col(&["payee"]),
-        col(&["description", "title"]),
-        col(&["id"]),
-    );
-    lines
-        .map(|line| {
-            let f: Vec<&str> = line.split(sep).map(str::trim).collect();
-            let get = |i: Option<usize>| i.and_then(|i| f.get(i)).copied().unwrap_or("");
-            let raw = get(Some(amount));
-            let minor = money::parse(raw.trim_start_matches('-'))?;
-            Ok(statement::Row {
-                date: dates::parse(get(Some(date)))?,
-                amount: if raw.starts_with('-') { -minor } else { minor },
-                payee: get(payee).into(),
-                description: get(description).into(),
-                bank_id: Some(get(bank_id)).filter(|s| !s.is_empty()).map(Into::into),
-                balance: None,
-                currency: None,
-            })
-        })
-        .collect()
+    statement::parse(bytes, statement::Preset::Auto)
 }
 
 /// The answer to a delete without `"confirm": true`: what would go, and nothing deleted.
@@ -975,11 +940,11 @@ mod tests {
         );
         assert_eq!(out[4]["result"]["isError"], true);
         let accts = ok(&out[6]);
-        // Main: -100 - 50. Savings: +50 - 10; balances count a foreign posting in its original
-        // amount (meant for accounts held in that currency).
+        // Main: -100 - 50. Savings (a PLN account): +50 - 42.50, the 10 EUR posting converted at
+        // 4.25; the original amount only counts on an account held in that currency.
         assert_eq!(accts[0]["balance"], "-150.00");
-        assert_eq!(accts[1]["balance"], "40.00");
-        assert_eq!(ok(&out[7])["total"], "-110.00");
+        assert_eq!(accts[1]["balance"], "7.50");
+        assert_eq!(ok(&out[7])["total"], "-142.50");
         let hh = ok(&out[8]);
         assert_eq!(hh["members"][0]["balance"], "50.00");
         assert_eq!(
