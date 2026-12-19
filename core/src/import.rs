@@ -210,10 +210,32 @@ pub fn commit(
         .into_iter()
         .map(|c| (c.id, c.income))
         .collect();
+    let account_currency: String = conn
+        .query_row(
+            "SELECT currency FROM accounts WHERE id = ?1",
+            [account_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default();
     let tx = conn.unchecked_transaction()?;
     let mut summary = Summary::default();
     for p in rows.iter().filter(|p| p.selected) {
         let income = p.row.amount > 0;
+        // A statement line in a foreign currency (or on a foreign account) is stored converted
+        // at the NBP rate of its date, keeping the original amount.
+        let currency = p
+            .row
+            .currency
+            .clone()
+            .unwrap_or_else(|| account_currency.clone());
+        let (amount, orig) = if crate::currency::is_base(&tx, &currency)? {
+            (p.row.amount.abs(), None)
+        } else {
+            let native = p.row.amount.abs();
+            let base = crate::currency::to_base(&tx, native, &currency, p.row.date)?;
+            (base, Some((native, currency.to_ascii_uppercase())))
+        };
         let category_id = p
             .category_id
             .or(if income {
@@ -233,12 +255,8 @@ pub fn commit(
             payee: p.payee.clone(),
             account_id,
             import_id: Some(p.import_id.clone()),
-            ..Posting::new(
-                p.row.date,
-                p.row.amount.abs(),
-                category_id,
-                &p.row.description,
-            )
+            orig,
+            ..Posting::new(p.row.date, amount, category_id, &p.row.description)
         };
         match add_posting(&tx, &posting)? {
             Some(_) => summary.added += 1,
@@ -347,6 +365,21 @@ mod tests {
             ..r
         };
         assert_eq!(import_id(1, &banked, 3), "bank:42");
+    }
+
+    #[test]
+    fn foreign_rows_are_converted_keeping_the_original() {
+        let conn = open_in_memory().unwrap();
+        crate::currency::store(&conn, "EUR", &[(ymd(2026, 3, 5), 4_300_000)]).unwrap();
+        let mut r = row(5, -10_00, "Cafe Paris", "Card");
+        r.currency = Some("EUR".into());
+        let p = preview(&conn, 1, vec![r]).unwrap();
+        commit(&conn, 1, &p, None, None).unwrap();
+        let e = &crate::ledger::list(&conn, ymd(2026, 3, 1), ymd(2026, 3, 31)).unwrap()[0];
+        assert_eq!(
+            (e.amount, e.orig.clone()),
+            (43_00, Some((10_00, "EUR".into())))
+        );
     }
 
     #[test]
