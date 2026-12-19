@@ -1046,7 +1046,9 @@ impl Prefs {
 
 fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
-        Some("mcp") => return hba::mcp::serve_stdio(),
+        Some("mcp") => {
+            return hba::mcp::serve_stdio_with(std::env::args().skip(2).any(|a| a == "--read-only"))
+        }
         Some("screenshot") => return screenshot::run(std::env::args().skip(2).collect()),
         _ => {}
     }
