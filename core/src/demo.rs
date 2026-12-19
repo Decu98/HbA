@@ -140,7 +140,42 @@ fn seed_import(_conn: &Connection, _today: Date) -> Result<()> {
 }
 
 /// Sample data for the Household page (screenshots, `--sample`).
-fn seed_household(_conn: &Connection, _today: Date) -> Result<()> {
+fn seed_household(conn: &Connection, today: Date) -> Result<()> {
+    let anna = crate::household::add(conn, "Anna", 1)?;
+    let piotr = crate::household::add(conn, "Piotr", 1)?;
+    // (note, paid by, shared): who paid each demo expense, in every month.
+    for (note, payer, shared) in [
+        ("Rent", anna, true),
+        ("Lidl weekly shop", piotr, true),
+        ("Biedronka", anna, true),
+        ("Tauron", piotr, true),
+        ("Pizza night", piotr, true),
+        ("Winter jacket", anna, false),
+        ("Orlen fuel", piotr, false),
+    ] {
+        conn.execute(
+            "UPDATE transactions SET paid_by = ?1, shared = ?2 WHERE note = ?3",
+            rusqlite::params![payer, shared, note],
+        )?;
+    }
+    // One custom split: Piotr had two thirds of this month's pizza night (if it has happened).
+    let pizza: Option<i64> = conn.query_row(
+        "SELECT MAX(id) FROM transactions WHERE note = 'Pizza night'",
+        [],
+        |r| r.get(0),
+    )?;
+    if let Some(id) = pizza {
+        crate::household::set_split(conn, id, &[(anna, 1), (piotr, 2)])?;
+    }
+    let last_month = dates::add_months(dates::month_bounds(today).0, -1);
+    crate::household::add_settlement(
+        conn,
+        last_month.with_day(28).unwrap_or(last_month),
+        piotr,
+        anna,
+        4_500_00,
+        "Bank transfer",
+    )?;
     Ok(())
 }
 
@@ -173,5 +208,9 @@ mod tests {
         assert!(all.iter().all(|e| e.date.as_str() <= "2026-12-18"));
         assert!(all.iter().any(|e| e.date.starts_with("2026-07")));
         assert_eq!(recurring::list(&conn).unwrap().len(), 2);
+        let balances = crate::household::balances(&conn).unwrap();
+        assert_eq!(balances.len(), 2);
+        assert_eq!(balances.iter().map(|b| b.1).sum::<i64>(), 0);
+        assert_eq!(crate::household::list_settlements(&conn).unwrap().len(), 1);
     }
 }

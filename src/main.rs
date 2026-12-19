@@ -274,6 +274,47 @@ fn refresh(ui: &AppWindow, app: &mut App) -> Result<()> {
     } else {
         -1.0
     });
+    // Per-person view: the member's share of the plan and their spending (shared share + private).
+    let members = hba::household::list(&app.conn)?;
+    ui.set_budget_members(if members.is_empty() {
+        strings(Vec::<String>::new())
+    } else {
+        strings(std::iter::once(tr("Everyone")).chain(members.iter().map(|m| m.name.clone())))
+    });
+    let member = usize::try_from(ui.get_budget_member() - 1)
+        .ok()
+        .and_then(|i| members.get(i));
+    if member.is_none() {
+        ui.set_budget_member(0);
+    }
+    ui.set_budget_member_note("".into());
+    if let Some(m) = member {
+        let plan = hba::household::budget_by_member(&app.conn)?
+            .into_iter()
+            .find(|p| p.0 == m.id)
+            .map_or(0, |p| p.1);
+        let spend = hba::household::spending_by_member(&app.conn, app.budget_month)?
+            .into_iter()
+            .find(|s| s.member_id == m.id);
+        let (shared, private) = spend.map_or((0, 0), |s| (s.shared_share, s.private));
+        let spent = shared + private;
+        ui.set_budget_planned(app.money(plan).into());
+        ui.set_budget_spent(app.money(spent).into());
+        ui.set_budget_left(app.money((plan - spent).abs()).into());
+        ui.set_budget_over_total(plan > 0 && spent > plan);
+        ui.set_budget_used(if plan > 0 {
+            (spent as f32 / plan as f32).min(1.0)
+        } else {
+            -1.0
+        });
+        ui.set_budget_member_note(
+            trf(
+                "{0}: shared expenses {1} + private {2}. Categories below are the whole household.",
+                &[&m.name, &app.money(shared), &app.money(private)],
+            )
+            .into(),
+        );
+    }
     let expense_ids: Vec<i64> = app
         .cats
         .iter()
