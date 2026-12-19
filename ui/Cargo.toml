@@ -1,0 +1,19 @@
+# The Slint UI lives in its own crate: its generated Rust is huge (~13 MB), and in a crate of its
+# own it is only recompiled when a .slint file changes, not on every edit to the app's Rust code.
+[package]
+name = "hba-ui"
+version.workspace = true
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+slint = "1.19.1"
+
+[features]
+live-preview = ["slint/live-preview"]
+
+[build-dependencies]
+slint-build = "1.19.1"

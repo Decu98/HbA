@@ -3,15 +3,17 @@
 //! UI glue: wires Slint callbacks to the core and refreshes the view models after each change.
 //! `hba mcp` instead runs the headless MCP server for AI assistants (see `hba::mcp`).
 
-use anyhow::{Context, Result};
-use hba::i18n::{self, tr, trf};
-use hba::{benchmarks, budget, dates, db, ledger, modules, money, recurring, reports, update};
+use hba::err::{Context, Result};
+use hba::i18n::{self, tr, tr_path, trf};
+use hba::{
+    benchmarks, budget, categories, dates, db, goals, ledger, modules, money, recurring, reports,
+    update,
+};
 use rusqlite::Connection;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, rc::Rc};
-use time::Duration;
 
-slint::include_modules!();
+use hba_ui::*;
 
 mod screenshot;
 
@@ -19,11 +21,12 @@ struct App {
     conn: Connection,
     cats: Vec<db::Category>,
     currency: String,
-    ledger_month: time::Date,
+    ledger_month: dates::Date,
     ledger_entries: Vec<ledger::Entry>,
     last_deleted: Option<ledger::Entry>,
     bill_items: Vec<recurring::Item>,
-    budget_month: time::Date,
+    goal_list: Vec<goals::Goal>,
+    budget_month: dates::Date,
     region_codes: Vec<String>,
     saved: Vec<(String, reports::Spec)>,
     report: Vec<reports::Row>,
@@ -55,13 +58,23 @@ fn set_translated_lists(ui: &AppWindow, app: &App) {
             .map(|d| tr(d).chars().take(3).collect::<String>()),
     ));
     ui.set_expense_names(strings(
-        app.cats.iter().filter(|c| !c.income).map(|c| tr(&c.name)),
+        app.cats
+            .iter()
+            .filter(|c| !c.income)
+            .map(|c| tr_path(&c.path)),
     ));
     ui.set_income_names(strings(
-        app.cats.iter().filter(|c| c.income).map(|c| tr(&c.name)),
+        app.cats
+            .iter()
+            .filter(|c| c.income)
+            .map(|c| tr_path(&c.path)),
     ));
     ui.set_intervals(strings(
         recurring::INTERVALS.iter().map(|i| capitalize(&tr(i))),
+    ));
+    ui.set_goal_kind_names(strings(goals::KINDS.iter().map(|k| goal_kind_label(k))));
+    ui.set_cat_group_names(strings(
+        categories::expense_groups().into_iter().map(group_label),
     ));
     ui.set_report_ranges(strings([
         tr("This month"),
@@ -90,7 +103,7 @@ fn set_translated_lists(ui: &AppWindow, app: &App) {
             .iter()
             .enumerate()
             .map(|(i, c)| Check {
-                name: tr(&c.name).into(),
+                name: tr_path(&c.path).into(),
                 checked: checked.get(i).copied().unwrap_or(false),
             })
             .collect(),
@@ -164,7 +177,7 @@ fn refresh(ui: &AppWindow, app: &mut App) -> Result<()> {
         by_cat
             .iter()
             .map(|r| Bar {
-                label: tr(&r.key).into(),
+                label: tr_path(&r.key).into(),
                 value: r.expense as f32 / max,
                 text: app.money(r.expense).into(),
                 mark: -1.0,
@@ -176,7 +189,7 @@ fn refresh(ui: &AppWindow, app: &mut App) -> Result<()> {
     // Bills
     app.bill_items = recurring::list(&app.conn)?;
     let to_bill = |b: &recurring::Item| {
-        let days = (b.next_due - today).whole_days();
+        let days = b.next_due.days_since(today);
         let monthly = recurring::monthly_equivalent(b.amount, &b.interval);
         Bill {
             id: b.id as i32,
@@ -187,7 +200,7 @@ fn refresh(ui: &AppWindow, app: &mut App) -> Result<()> {
             } else {
                 trf("{0} / month", &[&app.money(monthly)]).into()
             },
-            category: tr(&b.category).into(),
+            category: tr_path(&b.category).into(),
             group: b.group.clone().into(),
             interval: capitalize(&tr(&b.interval)).into(),
             next_due: due_label(b.next_due, today).into(),
@@ -198,7 +211,7 @@ fn refresh(ui: &AppWindow, app: &mut App) -> Result<()> {
     ui.set_upcoming(model(
         app.bill_items
             .iter()
-            .filter(|b| b.next_due <= today + Duration::days(30))
+            .filter(|b| b.next_due <= today.plus_days(30))
             .take(8)
             .map(to_bill)
             .collect(),
@@ -282,7 +295,7 @@ fn refresh(ui: &AppWindow, app: &mut App) -> Result<()> {
                         .iter()
                         .position(|id| *id == l.category_id)
                         .unwrap_or(0) as i32,
-                    name: tr(&l.category).into(),
+                    name: tr_path(&l.category).into(),
                     group: l.group.clone().into(),
                     actual: if l.planned > 0 {
                         format!("{} / {}", money::format(l.actual), app.money(l.planned))
@@ -400,6 +413,9 @@ fn refresh(ui: &AppWindow, app: &mut App) -> Result<()> {
             .unwrap_or(0) as i32,
     );
 
+    refresh_goals(ui, app, today)?;
+    refresh_categories(ui, app)?;
+
     // Reports
     app.saved = reports::saved(&app.conn)?;
     ui.set_saved_reports(strings(app.saved.iter().map(|(n, _)| n.clone())));
@@ -408,7 +424,7 @@ fn refresh(ui: &AppWindow, app: &mut App) -> Result<()> {
 
 /// Income (value2) and expenses (value) per month for the 6 months ending with the current one,
 /// scaled to the largest value; months without postings show as empty columns.
-fn cashflow(app: &App, month_from: time::Date, month_to: time::Date) -> Result<Vec<Bar>> {
+fn cashflow(app: &App, month_from: dates::Date, month_to: dates::Date) -> Result<Vec<Bar>> {
     let first = dates::add_months(month_from, -5);
     let rows = reports::run(
         &app.conn,
@@ -443,7 +459,7 @@ fn cashflow(app: &App, month_from: time::Date, month_to: time::Date) -> Result<V
 }
 
 /// The month's postings, filtered by the search box and kind filter, grouped by day (newest first).
-fn ledger_days(ui: &AppWindow, app: &App, today: time::Date) -> Vec<LedgerDay> {
+fn ledger_days(ui: &AppWindow, app: &App, today: dates::Date) -> Vec<LedgerDay> {
     let query = ui.get_ledger_query().trim().to_lowercase();
     let filter = ui.get_ledger_filter(); // 0 all, 1 expenses, 2 income
     let signed = |e: &ledger::Entry| if e.income { e.amount } else { -e.amount };
@@ -452,7 +468,7 @@ fn ledger_days(ui: &AppWindow, app: &App, today: time::Date) -> Vec<LedgerDay> {
     for e in &app.ledger_entries {
         let kind_ok = filter == 0 || (filter == 2) == e.income;
         let text_ok = query.is_empty()
-            || tr(&e.category).to_lowercase().contains(&query)
+            || tr_path(&e.category).to_lowercase().contains(&query)
             || e.note.to_lowercase().contains(&query)
             || money::format(e.amount).replace(' ', "").contains(&query);
         if !(kind_ok && text_ok) {
@@ -468,7 +484,7 @@ fn ledger_days(ui: &AppWindow, app: &App, today: time::Date) -> Vec<LedgerDay> {
             let d = dates::parse(&date).unwrap_or(today);
             let label = if d == today {
                 tr("Today")
-            } else if d == today - Duration::days(1) {
+            } else if d == today.plus_days(-(1)) {
                 tr("Yesterday")
             } else {
                 i18n::day_month(d)
@@ -480,7 +496,7 @@ fn ledger_days(ui: &AppWindow, app: &App, today: time::Date) -> Vec<LedgerDay> {
                     rows.iter()
                         .map(|e| LedgerRow {
                             id: e.id as i32,
-                            category: tr(&e.category).into(),
+                            category: tr_path(&e.category).into(),
                             group: e.group.clone().into(),
                             note: e.note.clone().into(),
                             amount: fmt_signed(signed(e)).into(),
@@ -497,15 +513,14 @@ fn ledger_days(ui: &AppWindow, app: &App, today: time::Date) -> Vec<LedgerDay> {
         .collect()
 }
 
-fn set_form_date(ui: &AppWindow, d: time::Date) {
+fn set_form_date(ui: &AppWindow, d: dates::Date) {
     ui.set_form_y(d.year());
     ui.set_form_m(d.month() as i32);
     ui.set_form_d(d.day() as i32);
 }
 
-fn form_date(y: i32, m: i32, d: i32) -> Option<time::Date> {
-    let month = time::Month::try_from(u8::try_from(m).ok()?).ok()?;
-    time::Date::from_calendar_date(y, month, u8::try_from(d).ok()?).ok()
+fn form_date(y: i32, m: i32, d: i32) -> Option<dates::Date> {
+    dates::Date::from_ymd(y, u8::try_from(m).ok()?, u8::try_from(d).ok()?)
 }
 
 /// Clears amount/note and leaves edit mode; keeps date and kind so several postings can be entered quickly.
@@ -523,8 +538,8 @@ fn capitalize(s: &str) -> String {
 }
 
 /// "Today", "Tomorrow", "in 5 days" for the next two weeks, otherwise the date.
-fn due_label(d: time::Date, today: time::Date) -> String {
-    match (d - today).whole_days() {
+fn due_label(d: dates::Date, today: dates::Date) -> String {
+    match d.days_since(today) {
         0 => tr("Today"),
         1 => tr("Tomorrow"),
         n @ 2..=14 => trf("in {0} days", &[&n]),
@@ -533,7 +548,7 @@ fn due_label(d: time::Date, today: time::Date) -> String {
     }
 }
 
-fn set_report_dates(ui: &AppWindow, from: time::Date, to: time::Date) {
+fn set_report_dates(ui: &AppWindow, from: dates::Date, to: dates::Date) {
     ui.set_rep_from_y(from.year());
     ui.set_rep_from_m(from.month() as i32);
     ui.set_rep_from_d(i32::from(from.day()));
@@ -543,13 +558,13 @@ fn set_report_dates(ui: &AppWindow, from: time::Date, to: time::Date) {
 }
 
 /// Quick periods for the report builder, in the order of the `report-ranges` buttons.
-fn report_range(index: i32, today: time::Date) -> Option<(time::Date, time::Date)> {
+fn report_range(index: i32, today: dates::Date) -> Option<(dates::Date, dates::Date)> {
     let (month_start, month_end) = dates::month_bounds(today);
     Some(match index {
         0 => (month_start, month_end),
         1 => dates::month_bounds(dates::add_months(month_start, -1)),
         2 => (dates::add_months(month_start, -2), month_end),
-        3 => (today.replace_ordinal(1).ok()?, today),
+        3 => (dates::year_start(today), today),
         4 => (dates::add_months(month_start, -11), month_end),
         _ => return None,
     })
@@ -623,10 +638,216 @@ fn load_plan_form(ui: &AppWindow, app: &App) -> Result<()> {
     });
     Ok(())
 }
+fn goal_kind_label(kind: &str) -> String {
+    match kind {
+        "savings" => tr("Savings account"),
+        "investment" => tr("Stocks & funds"),
+        "purchase" => tr("Purchase"),
+        "event" => tr("Event"),
+        "travel" => tr("Travel"),
+        "home" => tr("Home"),
+        _ => tr("Other"),
+    }
+}
+
+fn group_label(group: &str) -> String {
+    match benchmarks::GROUPS.iter().find(|(key, _)| *key == group) {
+        Some((_, label)) => tr(label),
+        None if group == "savings" => tr("Savings & investments"),
+        None => group.to_string(),
+    }
+}
+
+/// Top-level categories of one kind that `exclude` could be moved under (the parent combo box,
+/// after its first "Top level" entry).
+fn parent_options(app: &App, income: bool, exclude: Option<i64>) -> Vec<&db::Category> {
+    app.cats
+        .iter()
+        .filter(|c| c.income == income && c.parent_id.is_none() && Some(c.id) != exclude)
+        .collect()
+}
+
+fn reset_category_form(ui: &AppWindow) {
+    ui.set_cat_editing(-1);
+    ui.set_cat_form_name("".into());
+    ui.set_cat_form_parent(0);
+    let other = categories::expense_groups()
+        .iter()
+        .position(|g| *g == "other")
+        .unwrap_or(0);
+    ui.set_cat_form_group(other as i32);
+}
+
+/// Reloads categories after a change, everywhere they are listed.
+fn reload_categories(ui: &AppWindow, app: &mut App) -> Result<()> {
+    app.cats = db::categories(&app.conn)?;
+    set_translated_lists(ui, app);
+    Ok(())
+}
+
+/// Fills the goal form from a goal (or clears it for a new one) and resets the money form.
+fn set_goal_form(ui: &AppWindow, goal: Option<&goals::Goal>) {
+    let today = dates::today();
+    let date = goal
+        .and_then(|g| g.target_date)
+        .unwrap_or_else(|| dates::add_months(today, 12));
+    ui.set_goal_selected(goal.map_or(-1, |g| g.id as i32));
+    ui.set_goal_form_name(goal.map_or_else(String::new, |g| g.name.clone()).into());
+    ui.set_goal_form_kind(
+        goal.and_then(|g| goals::KINDS.iter().position(|k| *k == g.kind))
+            .unwrap_or(0) as i32,
+    );
+    ui.set_goal_form_target(
+        goal.map_or_else(String::new, |g| money::format(g.target).replace(' ', ""))
+            .into(),
+    );
+    ui.set_goal_form_has_date(goal.is_none_or(|g| g.target_date.is_some()));
+    ui.set_goal_form_y(date.year());
+    ui.set_goal_form_m(i32::from(date.month()));
+    ui.set_goal_form_d(i32::from(date.day()));
+    ui.set_goal_form_value(
+        goal.and_then(|g| g.current_value)
+            .map_or_else(String::new, |v| money::format(v).replace(' ', ""))
+            .into(),
+    );
+    ui.set_contrib_amount("".into());
+    ui.set_contrib_note("".into());
+    ui.set_contrib_y(today.year());
+    ui.set_contrib_m(i32::from(today.month()));
+    ui.set_contrib_d(i32::from(today.day()));
+}
+
+fn refresh_goals(ui: &AppWindow, app: &mut App, today: dates::Date) -> Result<()> {
+    app.goal_list = goals::list(&app.conn)?;
+    let saved: i64 = app.goal_list.iter().map(|g| g.value()).sum();
+    let target: i64 = app.goal_list.iter().map(|g| g.target).sum();
+    let monthly: i64 = app
+        .goal_list
+        .iter()
+        .filter_map(|g| g.monthly_needed(today))
+        .sum();
+    ui.set_goals_saved(app.money(saved).into());
+    ui.set_goals_target(app.money(target).into());
+    ui.set_goals_monthly(
+        if monthly > 0 {
+            app.money(monthly)
+        } else {
+            "-".into()
+        }
+        .into(),
+    );
+    ui.set_goals_progress(if target > 0 {
+        (saved as f32 / target as f32).min(1.0)
+    } else {
+        -1.0
+    });
+    ui.set_goal_cards(model(
+        app.goal_list
+            .iter()
+            .map(|g| {
+                let done = g.remaining() == 0;
+                let passed = g.target_date.is_some_and(|d| d < today);
+                GoalCard {
+                    id: g.id as i32,
+                    name: g.name.clone().into(),
+                    kind: g.kind.clone().into(),
+                    kind_label: goal_kind_label(&g.kind).into(),
+                    progress: g.progress() as f32,
+                    value: app.money(g.value()).into(),
+                    target: app.money(g.target).into(),
+                    due: if done {
+                        tr("Goal reached!")
+                    } else if passed {
+                        tr("Target date has passed")
+                    } else {
+                        match (g.target_date, g.monthly_needed(today)) {
+                            (Some(d), Some(m)) => trf(
+                                "By {0} · {1} / month",
+                                &[&i18n::month_year_in_date(d), &app.money(m)],
+                            ),
+                            _ => trf("{0} to go", &[&app.money(g.remaining())]),
+                        }
+                    }
+                    .into(),
+                    done,
+                    behind: passed && !done,
+                }
+            })
+            .collect(),
+    ));
+    let selected = i64::from(ui.get_goal_selected());
+    let items = if app.goal_list.iter().any(|g| g.id == selected) {
+        goals::contributions(&app.conn, selected)?
+    } else {
+        if selected >= 0 {
+            set_goal_form(ui, None);
+        }
+        vec![]
+    };
+    ui.set_contribs(model(
+        items
+            .iter()
+            .map(|c| Contrib {
+                id: c.id as i32,
+                date: format!("{} {}", i18n::day_month(c.date), c.date.year()).into(),
+                amount: format!(
+                    "{}{}",
+                    if c.amount > 0 { "+" } else { "" },
+                    app.money(c.amount)
+                )
+                .into(),
+                note: c.note.clone().into(),
+                deposit: c.amount > 0,
+                posted: c.transaction_id.is_some(),
+            })
+            .collect(),
+    ));
+    Ok(())
+}
+
+fn refresh_categories(ui: &AppWindow, app: &App) -> Result<()> {
+    let income = ui.get_cat_filter() == 1;
+    let usage = categories::usage(&app.conn)?;
+    ui.set_cat_rows(model(
+        app.cats
+            .iter()
+            .filter(|c| c.income == income)
+            .map(|c| {
+                let posts = trf("{0} posting(s)", &[&usage.get(&c.id).copied().unwrap_or(0)]);
+                CatRow {
+                    id: c.id as i32,
+                    name: tr(&c.name).into(),
+                    group: c.group.clone().into(),
+                    sub: c.parent_id.is_some(),
+                    detail: if c.parent_id.is_none() && !income {
+                        format!("{} · {posts}", group_label(&c.group))
+                    } else {
+                        posts
+                    }
+                    .into(),
+                }
+            })
+            .collect(),
+    ));
+    let editing = Some(i64::from(ui.get_cat_editing())).filter(|id| *id >= 0);
+    // A category that has subcategories can't itself be moved under another one.
+    let has_children = editing.is_some_and(|id| app.cats.iter().any(|c| c.parent_id == Some(id)));
+    let mut names = vec![tr("Top level")];
+    if !has_children {
+        names.extend(
+            parent_options(app, income, editing)
+                .iter()
+                .map(|c| tr(&c.name)),
+        );
+    }
+    ui.set_cat_parent_names(strings(names));
+    Ok(())
+}
+
 fn show_report(ui: &AppWindow, app: &mut App, title: &str, spec: &reports::Spec) -> Result<()> {
     let mut rows = reports::run(&app.conn, spec)?;
     if spec.group_by == reports::GroupBy::Category {
-        rows.iter_mut().for_each(|r| r.key = tr(&r.key));
+        rows.iter_mut().for_each(|r| r.key = tr_path(&r.key));
     }
     let dual = spec.kind == reports::Kind::All;
     let max = rows
@@ -701,7 +922,7 @@ fn show_report(ui: &AppWindow, app: &mut App, title: &str, spec: &reports::Spec)
         app.cats
             .iter()
             .map(|c| Check {
-                name: tr(&c.name).into(),
+                name: tr_path(&c.path).into(),
                 checked: spec.category_ids.contains(&c.id),
             })
             .collect(),
@@ -719,7 +940,7 @@ fn custom_spec(ui: &AppWindow, app: &App) -> Result<reports::Spec> {
     .context(tr("Choose a date."))?;
     let to = form_date(ui.get_rep_to_y(), ui.get_rep_to_m(), ui.get_rep_to_d())
         .context(tr("Choose a date."))?;
-    anyhow::ensure!(from <= to, tr("'From' must not be after 'To'."));
+    hba::ensure!(from <= to, tr("'From' must not be after 'To'."));
     Ok(reports::Spec {
         from: dates::fmt(from),
         to: dates::fmt(to),
@@ -828,6 +1049,7 @@ fn main() -> Result<()> {
         _ => {}
     }
 
+    update::cleanup_old();
     let conn = db::open_default()?;
     let posted = recurring::post_due(&conn, dates::today())?;
     // Skia draws the liquid-glass backdrop blur. If it can't start (old GPU/driver), Slint's default
@@ -900,6 +1122,7 @@ fn build_ui(
         ledger_entries: vec![],
         last_deleted: None,
         bill_items: vec![],
+        goal_list: vec![],
         budget_month: today,
         region_codes: vec![],
         saved: vec![],
@@ -914,6 +1137,8 @@ fn build_ui(
         set_form_date(&ui, today);
         set_bill_form(&ui, &a, None);
         load_plan_form(&ui, &a)?;
+        set_goal_form(&ui, None);
+        reset_category_form(&ui);
         refresh(&ui, &mut a)?;
     }
 
@@ -990,7 +1215,7 @@ fn build_ui(
         Ok(String::new())
     });
     on!(on_set_form_date_offset, |ui, _a, days| {
-        set_form_date(ui, dates::today() - Duration::days(days.into()));
+        set_form_date(ui, dates::today().plus_days(-i64::from(days)));
         Ok(String::new())
     });
     on!(on_ledger_refresh, |_ui, _a| Ok(String::new()));
@@ -1012,6 +1237,178 @@ fn build_ui(
         }
         Some(date) => format!("{} {}", i18n::day_month(date), date.year()).into(),
         None => "-".into(),
+    });
+    on!(on_goal_new, |ui, _a| {
+        set_goal_form(ui, None);
+        Ok(String::new())
+    });
+    on!(on_goal_select, |ui, a, id| {
+        let goal = a
+            .goal_list
+            .iter()
+            .find(|g| g.id == i64::from(id))
+            .context(tr("This goal no longer exists."))?;
+        set_goal_form(ui, Some(goal));
+        Ok(String::new())
+    });
+    on!(on_goal_save, |ui, a| {
+        let kind = goals::KINDS
+            .get(ui.get_goal_form_kind().max(0) as usize)
+            .context("unknown goal type")?;
+        let target = money::parse(&ui.get_goal_form_target())?;
+        let date = if ui.get_goal_form_has_date() {
+            Some(
+                form_date(
+                    ui.get_goal_form_y(),
+                    ui.get_goal_form_m(),
+                    ui.get_goal_form_d(),
+                )
+                .context(tr("Choose a date."))?,
+            )
+        } else {
+            None
+        };
+        let value_text = ui.get_goal_form_value();
+        let value = if value_text.trim().is_empty() {
+            None
+        } else {
+            Some(money::parse(&value_text)?)
+        };
+        let name = ui.get_goal_form_name();
+        let selected = ui.get_goal_selected();
+        let id = if selected >= 0 {
+            goals::update(&a.conn, selected.into(), &name, kind, target, date, value)?;
+            i64::from(selected)
+        } else {
+            let id = goals::add(&a.conn, &name, kind, target, date)?;
+            if value.is_some() {
+                goals::update(&a.conn, id, &name, kind, target, date, value)?;
+            }
+            id
+        };
+        ui.set_goal_selected(id as i32);
+        Ok(trf("Goal {0} saved.", &[&name.trim()]))
+    });
+    on!(on_goal_delete, |ui, a| {
+        let selected = ui.get_goal_selected();
+        hba::ensure!(selected >= 0, tr("This goal no longer exists."));
+        goals::delete(&a.conn, selected.into())?;
+        set_goal_form(ui, None);
+        Ok(tr("Goal deleted; its ledger postings stay."))
+    });
+    on!(on_contrib_add, |ui, a| {
+        let goal = i64::from(ui.get_goal_selected());
+        let amount = money::parse(&ui.get_contrib_amount())?;
+        let signed = if ui.get_contrib_dir() == 1 {
+            -amount
+        } else {
+            amount
+        };
+        let date = form_date(ui.get_contrib_y(), ui.get_contrib_m(), ui.get_contrib_d())
+            .context(tr("Choose a date."))?;
+        goals::contribute(
+            &a.conn,
+            goal,
+            date,
+            signed,
+            &ui.get_contrib_note(),
+            ui.get_contrib_post(),
+        )?;
+        ui.set_contrib_amount("".into());
+        ui.set_contrib_note("".into());
+        Ok(if signed > 0 {
+            trf("{0} added to the goal.", &[&a.money(amount)])
+        } else {
+            trf("{0} withdrawn from the goal.", &[&a.money(amount)])
+        })
+    });
+    on!(on_contrib_delete, |_ui, a, id| {
+        goals::delete_contribution(&a.conn, id.into())?;
+        Ok(tr("Entry removed."))
+    });
+    on!(on_cat_new, |ui, _a| {
+        reset_category_form(ui);
+        Ok(String::new())
+    });
+    on!(on_cat_edit, |ui, a, id| {
+        let cat = a
+            .cats
+            .iter()
+            .find(|c| c.id == i64::from(id))
+            .cloned()
+            .context(tr("This category no longer exists."))?;
+        ui.set_cat_filter(i32::from(cat.income));
+        ui.set_cat_editing(id);
+        ui.set_cat_form_name(tr(&cat.name).into());
+        let parent_index = cat
+            .parent_id
+            .and_then(|p| {
+                parent_options(a, cat.income, Some(cat.id))
+                    .iter()
+                    .position(|c| c.id == p)
+            })
+            .map_or(0, |i| i + 1);
+        ui.set_cat_form_parent(parent_index as i32);
+        let group = categories::expense_groups()
+            .iter()
+            .position(|g| *g == cat.group)
+            .unwrap_or(0);
+        ui.set_cat_form_group(group as i32);
+        Ok(String::new())
+    });
+    on!(on_cat_save, |ui, a| {
+        let income = ui.get_cat_filter() == 1;
+        let name = ui.get_cat_form_name().trim().to_string();
+        let editing = Some(i64::from(ui.get_cat_editing())).filter(|id| *id >= 0);
+        let parent = match ui.get_cat_form_parent() {
+            i if i > 0 => Some(
+                parent_options(a, income, editing)
+                    .get(i as usize - 1)
+                    .context(tr("Choose a category."))?
+                    .id,
+            ),
+            _ => None,
+        };
+        let groups = categories::expense_groups();
+        let group = groups
+            .get(ui.get_cat_form_group().max(0) as usize)
+            .copied()
+            .unwrap_or("other");
+        let msg = match editing.and_then(|id| a.cats.iter().find(|c| c.id == id).cloned()) {
+            Some(cat) => {
+                if name != tr(&cat.name) {
+                    categories::rename(&a.conn, cat.id, &name)?;
+                }
+                if parent != cat.parent_id {
+                    categories::set_parent(&a.conn, cat.id, parent)?;
+                }
+                if parent.is_none() && !income && group != cat.group {
+                    categories::set_group(&a.conn, cat.id, group)?;
+                }
+                trf("Category {0} saved.", &[&name])
+            }
+            None => {
+                categories::add(&a.conn, &name, income, parent, group)?;
+                trf("Category {0} added.", &[&name])
+            }
+        };
+        reload_categories(ui, a)?;
+        reset_category_form(ui);
+        Ok(msg)
+    });
+    on!(on_cat_delete, |ui, a| {
+        let id = i64::from(ui.get_cat_editing());
+        let moved = categories::delete(&a.conn, id)?;
+        reload_categories(ui, a)?;
+        reset_category_form(ui);
+        Ok(if moved > 0 {
+            trf(
+                "Category deleted; {0} posting(s) moved to its parent.",
+                &[&moved],
+            )
+        } else {
+            tr("Category deleted.")
+        })
     });
     on!(on_ledger_shift, |_ui, a, delta| {
         a.ledger_month = dates::add_months(a.ledger_month, delta);
@@ -1067,7 +1464,7 @@ fn build_ui(
             money::parse(&text)?
         };
         budget::set_plan(&a.conn, cat.id, amount)?;
-        Ok(trf("Plan for {0} saved.", &[&tr(&cat.name)]))
+        Ok(trf("Plan for {0} saved.", &[&tr_path(&cat.path)]))
     });
     on!(on_plan_clear, |ui, a| {
         let cat = a
@@ -1078,7 +1475,7 @@ fn build_ui(
             .context(tr("Choose a category."))?;
         budget::set_plan(&a.conn, cat.id, 0)?;
         ui.set_plan_amount("".into());
-        Ok(trf("Plan for {0} removed.", &[&tr(&cat.name)]))
+        Ok(trf("Plan for {0} removed.", &[&tr_path(&cat.path)]))
     });
     on!(on_bill_save, |ui, a| {
         let income = ui.get_bill_kind() == 1;
@@ -1197,11 +1594,11 @@ fn build_ui(
         Ok(trf("Report '{0}' saved.", &[&name.trim()]))
     });
     on!(on_export_csv, |ui, a| {
-        anyhow::ensure!(ui.get_report_title() != "", tr("Run a report first."));
-        let dir = directories::UserDirs::new()
-            .and_then(|d| d.document_dir().map(|p| p.join("HbA")))
-            .map_or_else(|| db::data_dir().map(|d| d.join("exports")), Ok)?;
-        let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
+        hba::ensure!(ui.get_report_title() != "", tr("Run a report first."));
+        let dir = db::exports_dir()?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
         let path = dir.join(format!(
             "hba-report-{}-{stamp}.csv",
             dates::fmt(dates::today())
@@ -1228,7 +1625,7 @@ fn build_ui(
     on!(on_move_module, |_ui, a, index, delta| {
         let mut ids = modules::enabled(&a.conn)?;
         let (i, j) = (index as usize, (index + delta) as usize);
-        anyhow::ensure!(i < ids.len() && j < ids.len(), "cannot move further");
+        hba::ensure!(i < ids.len() && j < ids.len(), "cannot move further");
         ids.swap(i, j);
         modules::set_enabled(&a.conn, &ids)?;
         Ok(String::new())
@@ -1251,7 +1648,7 @@ fn build_ui(
     });
     on!(on_set_currency, |ui, a, text| {
         let code = text.trim().to_uppercase();
-        anyhow::ensure!(
+        hba::ensure!(
             (1..=5).contains(&code.chars().count()),
             tr("Currency must be 1-5 characters, e.g. PLN.")
         );

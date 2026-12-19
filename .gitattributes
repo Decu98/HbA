@@ -1,0 +1,2 @@
+# Shell scripts must keep LF endings: Windows CI runners check out with CRLF otherwise.
+*.sh text eol=lf

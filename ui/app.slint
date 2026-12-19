@@ -1383,6 +1383,241 @@ component MiniStat inherits Rectangle {
     }
 }
 
+export struct GoalCard { id: int, name: string, kind: string, kind-label: string, progress: float, value: string, target: string, due: string, done: bool, behind: bool }
+export struct Contrib { id: int, date: string, amount: string, note: string, deposit: bool, posted: bool }
+export struct CatRow { id: int, name: string, group: string, sub: bool, detail: string }
+
+// Icon and colour for goal types (keys from goals::KINDS).
+export global GoalGlyph {
+    public pure function icon(k: string) -> image {
+        if k == "savings" {
+            return @image-url("icons/cat-savings.svg");
+        }
+        if k == "investment" {
+            return @image-url("icons/trend.svg");
+        }
+        if k == "purchase" {
+            return @image-url("icons/cpu.svg");
+        }
+        if k == "event" {
+            return @image-url("icons/gift.svg");
+        }
+        if k == "travel" {
+            return @image-url("icons/plane.svg");
+        }
+        if k == "home" {
+            return @image-url("icons/cat-housing.svg");
+        }
+        return @image-url("icons/target.svg");
+    }
+    public pure function tone(k: string) -> color {
+        if k == "savings" {
+            return Theme.green;
+        }
+        if k == "investment" {
+            return Theme.teal;
+        }
+        if k == "purchase" {
+            return Theme.accent;
+        }
+        if k == "event" {
+            return Theme.pink;
+        }
+        if k == "travel" {
+            return Theme.orange;
+        }
+        if k == "home" {
+            return Theme.yellow;
+        }
+        return Theme.accent;
+    }
+}
+
+component GoalCardView inherits RowShell {
+    in property <GoalCard> goal;
+    min-height: 150px;
+    label: root.goal.name + ", " + root.goal.value + " / " + root.goal.target + ", " + root.goal.due;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.line;
+    HorizontalLayout {
+        padding: 16px;
+        spacing: 14px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 8px;
+            alignment: center;
+            HorizontalLayout {
+                spacing: 10px;
+                IconChip {
+                    icon: GoalGlyph.icon(root.goal.kind);
+                    tone: GoalGlyph.tone(root.goal.kind);
+                }
+                VerticalLayout {
+                    alignment: center;
+                    T {
+                        text: root.goal.name;
+                        font-weight: 700;
+                        font-size: 15px;
+                        overflow: elide;
+                    }
+                    Muted {
+                        text: root.goal.kind-label;
+                        font-size: 12px;
+                        wrap: no-wrap;
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                T {
+                    text: root.goal.value;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+                VerticalLayout {
+                    alignment: end;
+                    Muted {
+                        text: "/ " + root.goal.target;
+                        wrap: no-wrap;
+                    }
+                }
+            }
+            Rectangle {
+                height: 8px;
+                border-radius: 4px;
+                background: Theme.line;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * Math.max(0, Math.min(1, root.goal.progress));
+                    border-radius: 4px;
+                    background: root.goal.done ? Theme.green : @linear-gradient(90deg, GoalGlyph.tone(root.goal.kind).with-alpha(0.55) 0%, GoalGlyph.tone(root.goal.kind) 100%);
+                    animate width { duration: 400ms; easing: ease-out; }
+                }
+            }
+            T {
+                text: root.goal.due;
+                font-size: 12px;
+                font-weight: 600;
+                overflow: elide;
+                color: root.goal.done ? Theme.green : root.goal.behind ? Theme.orange : Theme.muted;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Ring {
+                value: root.goal.progress;
+                width: 78px;
+                height: 78px;
+                thickness: 8px;
+                tone: root.goal.done ? Theme.green : Theme.accent-gradient;
+                label: Math.round(root.goal.progress * 100) + "%";
+            }
+        }
+    }
+}
+
+component ContribRowView inherits Rectangle {
+    in property <Contrib> item;
+    callback delete;
+    height: 48px;
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 1px;
+            T {
+                text: root.item.amount;
+                font-weight: 700;
+                font-size: 13px;
+                color: root.item.deposit ? Theme.green : Theme.red;
+            }
+            Muted {
+                text: root.item.date + (root.item.note != "" ? " · " + root.item.note : "");
+                font-size: 11px;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+        if root.item.posted: VerticalLayout {
+            alignment: center;
+            Pill {
+                text: I18n.t("In ledger");
+                height: 22px;
+                tone: Theme.teal;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                height: 30px;
+                min-width: 30px;
+                danger: true;
+                has-icon: true;
+                icon: @image-url("icons/trash.svg");
+                accessible-label: I18n.t("Delete");
+                clicked => {
+                    root.delete();
+                }
+            }
+        }
+    }
+}
+
+component CatRowView inherits RowShell {
+    in property <CatRow> cat;
+    label: root.cat.name + ", " + root.cat.detail;
+    min-height: 56px;
+    HorizontalLayout {
+        padding-left: root.cat.sub ? 44px : 8px;
+        padding-right: 12px;
+        spacing: 12px;
+        if root.cat.sub: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 10px;
+                height: 10px;
+                border-radius: 5px;
+                border-width: 2px;
+                border-color: Glyph.tone(root.cat.group);
+            }
+        }
+        if !root.cat.sub: VerticalLayout {
+            alignment: center;
+            IconChip {
+                icon: Glyph.icon(root.cat.group);
+                tone: Glyph.tone(root.cat.group);
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            T {
+                text: root.cat.name;
+                font-weight: root.cat.sub ? 500 : 700;
+                overflow: elide;
+            }
+            Muted {
+                text: root.cat.detail;
+                font-size: 12px;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                source: @image-url("icons/pencil.svg");
+                tint: Theme.muted;
+                width: 15px;
+                height: 15px;
+            }
+        }
+    }
+}
+
 component NavButton inherits Rectangle {
     in property <string> title;
     in property <string> sap;
@@ -1548,6 +1783,12 @@ export component AppWindow inherits Window {
         if id == "reports" {
             return @image-url("icons/reports.svg");
         }
+        if id == "goals" {
+            return @image-url("icons/target.svg");
+        }
+        if id == "categories" {
+            return @image-url("icons/tag.svg");
+        }
         return @image-url("icons/grid.svg");
     }
 
@@ -1676,6 +1917,51 @@ export component AppWindow inherits Window {
     callback save-report(string);
     callback export-csv();
     callback report-range(int);
+
+    // Goals & investments
+    in property <[GoalCard]> goal-cards;
+    in property <[Contrib]> contribs;
+    in property <[string]> goal-kind-names;
+    in property <string> goals-saved;
+    in property <string> goals-target;
+    in property <string> goals-monthly;
+    in property <float> goals-progress: -1;
+    in-out property <int> goal-selected: -1;
+    in-out property <string> goal-form-name;
+    in-out property <int> goal-form-kind;
+    in-out property <string> goal-form-target;
+    in-out property <bool> goal-form-has-date;
+    in-out property <int> goal-form-y;
+    in-out property <int> goal-form-m;
+    in-out property <int> goal-form-d;
+    in-out property <string> goal-form-value;
+    in-out property <int> contrib-dir; // 0 deposit, 1 withdraw
+    in-out property <string> contrib-amount;
+    in-out property <int> contrib-y;
+    in-out property <int> contrib-m;
+    in-out property <int> contrib-d;
+    in-out property <string> contrib-note;
+    in-out property <bool> contrib-post: true;
+    callback goal-select(int);
+    callback goal-new();
+    callback goal-save();
+    callback goal-delete();
+    callback contrib-add();
+    callback contrib-delete(int);
+
+    // Categories
+    in property <[CatRow]> cat-rows;
+    in-out property <int> cat-filter; // 0 expense, 1 income
+    in property <int> cat-editing: -1;
+    in-out property <string> cat-form-name;
+    in-out property <int> cat-form-parent; // 0 = top level, else index into cat-parent-names
+    in property <[string]> cat-parent-names;
+    in-out property <int> cat-form-group;
+    in property <[string]> cat-group-names;
+    callback cat-new();
+    callback cat-edit(int);
+    callback cat-save();
+    callback cat-delete();
 
     // Settings
     in property <[ModuleRow]> module-rows;
@@ -2897,6 +3183,358 @@ export component AppWindow inherits Window {
                                     row-data: r;
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // ---------- Goals & investments ----------
+            if root.page == "goals": VerticalLayout {
+                padding: 12px;
+                spacing: 16px;
+                PageHeader {
+                    title: I18n.t("Goals & investments");
+                    subtitle: I18n.t("Save towards anything: a wedding, stocks, a savings account, a new GPU…");
+                    VerticalLayout {
+                        alignment: center;
+                        Btn {
+                            text: I18n.t("New goal");
+                            primary: true;
+                            has-icon: true;
+                            icon: @image-url("icons/plus.svg");
+                            clicked => {
+                                root.goal-new();
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 16px;
+                    Kpi {
+                        label: I18n.t("Saved so far");
+                        value: root.goals-saved;
+                        icon: @image-url("icons/cat-savings.svg");
+                        tone: Theme.green;
+                    }
+                    Kpi {
+                        label: I18n.t("Total of targets");
+                        value: root.goals-target;
+                        icon: @image-url("icons/target.svg");
+                        tone: Theme.accent;
+                        ring: root.goals-progress;
+                    }
+                    Kpi {
+                        label: I18n.t("Needed per month");
+                        value: root.goals-monthly;
+                        icon: @image-url("icons/calendar.svg");
+                        tone: Theme.orange;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 16px;
+                    vertical-stretch: 1;
+                    Glass {
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            padding: 16px;
+                            if root.goal-cards.length == 0: VerticalLayout {
+                                vertical-stretch: 1;
+                                alignment: center;
+                                spacing: 10px;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    IconChip {
+                                        icon: @image-url("icons/target.svg");
+                                        width: 56px;
+                                        height: 56px;
+                                    }
+                                }
+                                T {
+                                    text: I18n.t("No goals yet.");
+                                    horizontal-alignment: center;
+                                    font-weight: 600;
+                                }
+                                Muted {
+                                    text: I18n.t("Create one with the form on the right.");
+                                    horizontal-alignment: center;
+                                }
+                            }
+                            if root.goal-cards.length > 0: ScrollView {
+                                vertical-stretch: 1;
+                                VerticalLayout {
+                                    alignment: start;
+                                    spacing: 10px;
+                                    for g in root.goal-cards: GoalCardView {
+                                        goal: g;
+                                        selected: g.id == root.goal-selected;
+                                        activated => {
+                                            root.goal-select(g.id);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ScrollView {
+                        width: 380px;
+                        VerticalLayout {
+                            spacing: 16px;
+                            alignment: start;
+                            Card {
+                                title: root.goal-selected >= 0 ? I18n.t("Edit goal") : I18n.t("New goal");
+                                Muted { text: I18n.t("Name"); }
+                                LineEdit {
+                                    text <=> root.goal-form-name;
+                                    placeholder-text: I18n.t("e.g. Wedding, new GPU, ETF portfolio");
+                                }
+                                Muted { text: I18n.t("Type"); }
+                                ComboBox {
+                                    min-height: 44px;
+                                    model: root.goal-kind-names;
+                                    current-index <=> root.goal-form-kind;
+                                }
+                                Muted { text: I18n.t("Target amount"); }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    LineEdit {
+                                        text <=> root.goal-form-target;
+                                        placeholder-text: "0.00";
+                                        horizontal-stretch: 1;
+                                    }
+                                    T {
+                                        text: root.currency;
+                                        color: Theme.muted;
+                                        font-weight: 600;
+                                    }
+                                }
+                                SettingRow {
+                                    label: I18n.t("Target date");
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Toggle {
+                                            checked <=> root.goal-form-has-date;
+                                        }
+                                    }
+                                }
+                                if root.goal-form-has-date: DateField {
+                                    year <=> root.goal-form-y;
+                                    month <=> root.goal-form-m;
+                                    day <=> root.goal-form-d;
+                                    label: root.date-label(root.goal-form-y, root.goal-form-m, root.goal-form-d, I18n.revision);
+                                }
+                                Muted { text: I18n.t("Current value (optional, for investments)"); }
+                                LineEdit {
+                                    text <=> root.goal-form-value;
+                                    placeholder-text: I18n.t("Leave empty to use what you paid in");
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    padding-top: 6px;
+                                    Btn {
+                                        horizontal-stretch: 1;
+                                        text: root.goal-selected >= 0 ? I18n.t("Save changes") : I18n.t("Create goal");
+                                        primary: true;
+                                        has-icon: true;
+                                        icon: @image-url("icons/save.svg");
+                                        clicked => {
+                                            root.goal-save();
+                                        }
+                                    }
+                                    if root.goal-selected >= 0: Btn {
+                                        danger: true;
+                                        has-icon: true;
+                                        icon: @image-url("icons/trash.svg");
+                                        accessible-label: I18n.t("Delete goal");
+                                        clicked => {
+                                            root.goal-delete();
+                                        }
+                                    }
+                                }
+                            }
+                            if root.goal-selected >= 0: Card {
+                                title: I18n.t("Add money");
+                                Segmented {
+                                    items: [I18n.t("Deposit"), I18n.t("Withdraw")];
+                                    current <=> root.contrib-dir;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    LineEdit {
+                                        text <=> root.contrib-amount;
+                                        placeholder-text: "0.00";
+                                        font-size: 18px;
+                                        horizontal-stretch: 1;
+                                        accepted => {
+                                            root.contrib-add();
+                                        }
+                                    }
+                                    T {
+                                        text: root.currency;
+                                        color: Theme.muted;
+                                        font-weight: 600;
+                                    }
+                                }
+                                DateField {
+                                    year <=> root.contrib-y;
+                                    month <=> root.contrib-m;
+                                    day <=> root.contrib-d;
+                                    label: root.date-label(root.contrib-y, root.contrib-m, root.contrib-d, I18n.revision);
+                                }
+                                LineEdit {
+                                    text <=> root.contrib-note;
+                                    placeholder-text: I18n.t("Note (optional)");
+                                }
+                                SettingRow {
+                                    label: I18n.t("Also post to the Ledger");
+                                    hint: I18n.t("Updates your account balance.");
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Toggle {
+                                            checked <=> root.contrib-post;
+                                        }
+                                    }
+                                }
+                                Btn {
+                                    text: root.contrib-dir == 0 ? I18n.t("Deposit") : I18n.t("Withdraw");
+                                    primary: true;
+                                    has-icon: true;
+                                    icon: @image-url("icons/plus.svg");
+                                    clicked => {
+                                        root.contrib-add();
+                                    }
+                                }
+                                if root.contribs.length > 0: Rectangle {
+                                    height: 1px;
+                                    background: Theme.line;
+                                }
+                                if root.contribs.length > 0: Muted {
+                                    text: I18n.t("History");
+                                    font-weight: 700;
+                                }
+                                for c in root.contribs: ContribRowView {
+                                    item: c;
+                                    delete => {
+                                        root.contrib-delete(c.id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------- Categories ----------
+            if root.page == "categories": VerticalLayout {
+                padding: 12px;
+                spacing: 16px;
+                PageHeader {
+                    title: I18n.t("Categories");
+                    subtitle: I18n.t("Your own categories and subcategories");
+                    VerticalLayout {
+                        alignment: center;
+                        Btn {
+                            text: I18n.t("New category");
+                            primary: true;
+                            has-icon: true;
+                            icon: @image-url("icons/plus.svg");
+                            clicked => {
+                                root.cat-new();
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 16px;
+                    vertical-stretch: 1;
+                    Glass {
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 12px;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Muted {
+                                    text: I18n.t("Subcategories make budgets and reports more precise; they share their parent's benchmark group.");
+                                    horizontal-stretch: 1;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Segmented {
+                                        width: 260px;
+                                        items: [I18n.t("Expenses"), I18n.t("Income")];
+                                        current <=> root.cat-filter;
+                                        changed(i) => {
+                                            root.cat-new();
+                                        }
+                                    }
+                                }
+                            }
+                            ScrollView {
+                                vertical-stretch: 1;
+                                VerticalLayout {
+                                    alignment: start;
+                                    spacing: 2px;
+                                    for c in root.cat-rows: CatRowView {
+                                        cat: c;
+                                        selected: c.id == root.cat-editing;
+                                        activated => {
+                                            root.cat-edit(c.id);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Card {
+                        width: 360px;
+                        title: root.cat-editing >= 0 ? I18n.t("Edit category") : I18n.t("New category");
+                        subtitle: root.cat-filter == 1 ? I18n.t("Income") : I18n.t("Expense");
+                        Muted { text: I18n.t("Name"); }
+                        LineEdit {
+                            text <=> root.cat-form-name;
+                            placeholder-text: I18n.t("e.g. Groceries, Fuel, Bonus");
+                            accepted => {
+                                root.cat-save();
+                            }
+                        }
+                        Muted { text: I18n.t("Parent category"); }
+                        ComboBox {
+                            min-height: 44px;
+                            model: root.cat-parent-names;
+                            current-index <=> root.cat-form-parent;
+                        }
+                        if root.cat-filter == 0 && root.cat-form-parent == 0: Muted { text: I18n.t("Benchmark group"); }
+                        if root.cat-filter == 0 && root.cat-form-parent == 0: ComboBox {
+                            min-height: 44px;
+                            model: root.cat-group-names;
+                            current-index <=> root.cat-form-group;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            padding-top: 6px;
+                            Btn {
+                                horizontal-stretch: 1;
+                                text: root.cat-editing >= 0 ? I18n.t("Save changes") : I18n.t("Add category");
+                                primary: true;
+                                has-icon: true;
+                                icon: root.cat-editing >= 0 ? @image-url("icons/save.svg") : @image-url("icons/plus.svg");
+                                clicked => {
+                                    root.cat-save();
+                                }
+                            }
+                            if root.cat-editing >= 0: Btn {
+                                danger: true;
+                                has-icon: true;
+                                icon: @image-url("icons/trash.svg");
+                                accessible-label: I18n.t("Delete category");
+                                clicked => {
+                                    root.cat-delete();
+                                }
+                            }
+                        }
+                        if root.cat-editing >= 0: Muted {
+                            text: I18n.t("Deleting a subcategory moves its postings, bills and plan to the parent.");
+                            font-size: 12px;
                         }
                     }
                 }

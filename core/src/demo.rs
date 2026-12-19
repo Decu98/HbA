@@ -1,10 +1,10 @@
 //! Realistic demo data (6 months of a typical household), for `hba screenshot --sample` and UI
 //! previews without touching anyone's real budget. Only ever run on a fresh, throwaway database.
 
+use crate::dates::Date;
+use crate::err::{Context, Result};
 use crate::{budget, dates, db, ledger, recurring};
-use anyhow::{Context, Result};
 use rusqlite::Connection;
-use time::{Date, Duration};
 
 pub fn seed(conn: &Connection, today: Date) -> Result<()> {
     let cats = db::categories(conn)?;
@@ -48,7 +48,7 @@ pub fn seed(conn: &Connection, today: Date) -> Result<()> {
             (26, 650_00, "Freelance / business", "Logo design"),
         ];
         for (day, amount, cat, note) in entries {
-            let date = month.replace_day(*day).unwrap_or(month);
+            let date = month.with_day(*day).unwrap_or(month);
             if date <= today {
                 ledger::add(&tx, date, *amount, id(cat)?, note)?;
             }
@@ -62,7 +62,7 @@ pub fn seed(conn: &Connection, today: Date) -> Result<()> {
     ] {
         budget::set_plan(&tx, id(cat)?, plan)?;
     }
-    let soon = today + Duration::days(4);
+    let soon = today.plus_days(4);
     recurring::add(
         &tx,
         "Spotify",
@@ -77,23 +77,63 @@ pub fn seed(conn: &Connection, today: Date) -> Result<()> {
         1_240_00,
         id("Insurance")?,
         "yearly",
-        today + Duration::days(21),
+        today.plus_days(21),
     )?;
     tx.commit()?;
+    // Subcategories and goals, so every page has something to show.
+    let food = id("Food & groceries")?;
+    let groceries = crate::categories::add(conn, "Groceries", false, Some(food), "")?;
+    let coffee = crate::categories::add(conn, "Coffee & snacks", false, Some(food), "")?;
+    ledger::add(
+        conn,
+        today.plus_days(-1).max(this_month),
+        54_20,
+        groceries,
+        "Market",
+    )?;
+    ledger::add(conn, today, 18_50, coffee, "Flat white")?;
+    budget::set_plan(conn, groceries, 900_00)?;
+    let wedding = crate::goals::add(
+        conn,
+        "Wedding",
+        "event",
+        40_000_00,
+        Some(dates::add_months(this_month, 18)),
+    )?;
+    let gpu = crate::goals::add(
+        conn,
+        "New GPU",
+        "purchase",
+        3_200_00,
+        Some(dates::add_months(this_month, 4)),
+    )?;
+    let etf = crate::goals::add(conn, "ETF portfolio", "investment", 20_000_00, None)?;
+    crate::goals::contribute(conn, wedding, this_month, 12_400_00, "", false)?;
+    crate::goals::contribute(conn, gpu, this_month, 2_150_00, "", false)?;
+    crate::goals::contribute(conn, etf, this_month, 7_500_00, "", false)?;
+    crate::goals::update(
+        conn,
+        etf,
+        "ETF portfolio",
+        "investment",
+        20_000_00,
+        None,
+        Some(8_320_00),
+    )?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::macros::date;
+    use crate::dates::ymd;
 
     #[test]
     fn seeds_six_months_without_future_postings() {
         let conn = db::open_in_memory().unwrap();
-        let today = date!(2026 - 12 - 18);
+        let today = ymd(2026, 12, 18);
         seed(&conn, today).unwrap();
-        let all = ledger::list(&conn, date!(2026 - 01 - 01), date!(2027 - 12 - 31)).unwrap();
+        let all = ledger::list(&conn, ymd(2026, 1, 1), ymd(2027, 12, 31)).unwrap();
         assert!(all.iter().all(|e| e.date.as_str() <= "2026-12-18"));
         assert!(all.iter().any(|e| e.date.starts_with("2026-07")));
         assert_eq!(recurring::list(&conn).unwrap().len(), 2);

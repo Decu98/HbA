@@ -6,8 +6,8 @@
 //! Hand-rolled instead of an SDK: the stdio transport is newline-delimited JSON and this server only
 //! needs `initialize`, `ping`, `tools/list` and `tools/call`, so serde_json is enough.
 
+use crate::err::{bail, error, Context, Result};
 use crate::{benchmarks, budget, dates, db, ledger, money, recurring, reports};
-use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -150,7 +150,7 @@ fn tools() -> Vec<Value> {
             &[], true),
         tool("screenshot", "Render a page of the HbA app to a PNG and return it, to check the visual design: layout, alignment, text sizes, colours. Renders headless with the software renderer (no backdrop blur). sample=true uses generated demo data instead of the user's budget.",
             json!({
-                "page": { "type": "string", "enum": ["dashboard", "ledger", "budget", "recurring", "benchmarks", "reports", "settings"] },
+                "page": { "type": "string", "enum": ["dashboard", "ledger", "budget", "recurring", "benchmarks", "reports", "goals", "categories", "settings"] },
                 "theme": { "type": "string", "enum": ["dark", "light"] },
                 "language": { "type": "string", "enum": ["en", "pl", "de", "es", "fr", "uk"] },
                 "glass": { "type": "boolean" },
@@ -209,9 +209,8 @@ fn screenshot(args: &Value) -> Value {
     };
     match run() {
         Ok(png) => {
-            use base64::Engine;
             json!({ "content": [
-                { "type": "image", "mimeType": "image/png", "data": base64::engine::general_purpose::STANDARD.encode(png) },
+                { "type": "image", "mimeType": "image/png", "data": crate::codec::base64(&png) },
                 { "type": "text", "text": "Rendered with the software renderer: glass is translucent but not blurred (the app uses Skia blur when available)." },
             ], "isError": false })
         }
@@ -235,7 +234,7 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
         .with_context(|| format!("'{key}' is required"))
 }
 
-fn month_arg(args: &Value) -> Result<time::Date> {
+fn month_arg(args: &Value) -> Result<crate::dates::Date> {
     match args.get("month").and_then(Value::as_str) {
         Some(m) => dates::parse(&format!("{m}-01")),
         None => Ok(dates::today()),
@@ -245,12 +244,15 @@ fn month_arg(args: &Value) -> Result<time::Date> {
 fn category_id(cats: &[db::Category], v: &Value) -> Result<i64> {
     let found = match v {
         Value::Number(n) => cats.iter().find(|c| Some(c.id) == n.as_i64()),
-        Value::String(s) => cats.iter().find(|c| c.name.eq_ignore_ascii_case(s.trim())),
+        Value::String(s) => cats
+            .iter()
+            .find(|c| c.path.eq_ignore_ascii_case(s.trim()))
+            .or_else(|| cats.iter().find(|c| c.name.eq_ignore_ascii_case(s.trim()))),
         _ => None,
     };
     found.map(|c| c.id).ok_or_else(|| {
-        let names: Vec<_> = cats.iter().map(|c| c.name.as_str()).collect();
-        anyhow!("unknown category {v}; valid: {}", names.join(", "))
+        let names: Vec<_> = cats.iter().map(|c| c.path.as_str()).collect();
+        error!("unknown category {v}; valid: {}", names.join(", "))
     })
 }
 
@@ -278,7 +280,7 @@ fn call(conn: &Connection, name: &str, args: &Value) -> Result<Value> {
         }
         "list_categories" => json!(cats
             .iter()
-            .map(|c| json!({ "id": c.id, "name": c.name, "kind": if c.income { "income" } else { "expense" }, "group": c.group }))
+            .map(|c| json!({ "id": c.id, "name": c.name, "path": c.path, "parent_id": c.parent_id, "kind": if c.income { "income" } else { "expense" }, "group": c.group }))
             .collect::<Vec<_>>()),
         "list_transactions" => {
             let entries = ledger::list(conn, dates::parse(str_arg(args, "from")?)?, dates::parse(str_arg(args, "to")?)?)?;
@@ -322,7 +324,7 @@ fn call(conn: &Connection, name: &str, args: &Value) -> Result<Value> {
             let amount = amount_arg(args.get("amount").context("'amount' is required")?)?;
             let start = dates::parse(str_arg(args, "start_date")?)?;
             let interval = str_arg(args, "interval")?;
-            anyhow::ensure!(recurring::INTERVALS.contains(&interval), "interval must be one of {:?}", recurring::INTERVALS);
+            crate::ensure!(recurring::INTERVALS.contains(&interval), "interval must be one of {:?}", recurring::INTERVALS);
             recurring::add(conn, str_arg(args, "name")?, amount, cat, interval, start)?;
             let posted = recurring::post_due(conn, dates::today())?;
             json!({ "added": true, "posted_now": posted })
@@ -338,7 +340,7 @@ fn call(conn: &Connection, name: &str, args: &Value) -> Result<Value> {
             .collect::<Vec<_>>()),
         "set_budget" => {
             let cat = category_id(&cats, args.get("category").context("'category' is required")?)?;
-            anyhow::ensure!(cats.iter().any(|c| c.id == cat && !c.income), "budgets are for expense categories");
+            crate::ensure!(cats.iter().any(|c| c.id == cat && !c.income), "budgets are for expense categories");
             let amount = amount_arg(args.get("amount").context("'amount' is required")?)?;
             budget::set_plan(conn, cat, amount)?;
             json!({ "saved": true })

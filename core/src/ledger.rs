@@ -1,9 +1,9 @@
 //! Ledger (FI): income and expense postings.
 
+use crate::dates::Date;
+use crate::err::{ensure, Result};
 use crate::i18n::tr;
-use anyhow::{ensure, Result};
 use rusqlite::{params, Connection};
-use time::Date;
 
 #[derive(Debug, Clone)]
 pub struct Entry {
@@ -65,14 +65,16 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
 /// Entries in `[from, to]`, newest first, each with the running balance (all income minus all
 /// expenses, savings included as outflow) right after it, counted over the whole ledger.
 pub fn list(conn: &Connection, from: Date, to: Date) -> Result<Vec<Entry>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT * FROM (
-             SELECT t.id, t.date, t.amount, c.id, c.name, c.grp, c.kind = 'income', t.note,
+             SELECT t.id, t.date, t.amount, c.id, {}, c.grp, c.kind = 'income', t.note,
                     SUM(CASE WHEN c.kind = 'income' THEN t.amount ELSE -t.amount END)
                         OVER (ORDER BY t.date, t.id) AS balance
              FROM transactions t JOIN categories c ON c.id = t.category_id
+                  LEFT JOIN categories p ON p.id = c.parent_id
          ) WHERE date BETWEEN ?1 AND ?2 ORDER BY date DESC, id DESC",
-    )?;
+        crate::db::PATH_SQL
+    ))?;
     let rows = stmt.query_map(
         params![crate::dates::fmt(from), crate::dates::fmt(to)],
         |r| {
@@ -106,7 +108,7 @@ pub fn totals(conn: &Connection, from: Date, to: Date) -> Result<(i64, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::macros::date;
+    use crate::dates::ymd;
 
     #[test]
     fn add_update_delete() {
@@ -114,9 +116,9 @@ mod tests {
         let cats = crate::db::categories(&conn).unwrap();
         let food = cats.iter().find(|c| c.group == "food").unwrap().id;
         let salary = cats.iter().find(|c| c.name == "Salary").unwrap().id;
-        let id = add(&conn, date!(2026 - 03 - 05), 30_00, food, " Lidl ").unwrap();
-        update(&conn, id, date!(2026 - 03 - 06), 4000_00, salary, "March").unwrap();
-        let all = list(&conn, date!(2026 - 03 - 01), date!(2026 - 03 - 31)).unwrap();
+        let id = add(&conn, ymd(2026, 3, 5), 30_00, food, " Lidl ").unwrap();
+        update(&conn, id, ymd(2026, 3, 6), 4000_00, salary, "March").unwrap();
+        let all = list(&conn, ymd(2026, 3, 1), ymd(2026, 3, 31)).unwrap();
         assert_eq!(all.len(), 1);
         let e = &all[0];
         assert_eq!(
@@ -129,10 +131,10 @@ mod tests {
             ),
             ("2026-03-06", 4000_00, salary, true, "March")
         );
-        assert!(update(&conn, id, date!(2026 - 03 - 06), 0, salary, "").is_err());
+        assert!(update(&conn, id, ymd(2026, 3, 6), 0, salary, "").is_err());
         delete(&conn, id).unwrap();
         assert!(
-            update(&conn, id, date!(2026 - 03 - 06), 1, salary, "").is_err(),
+            update(&conn, id, ymd(2026, 3, 6), 1, salary, "").is_err(),
             "updating a deleted row fails"
         );
     }
@@ -142,25 +144,11 @@ mod tests {
         let conn = crate::db::open_in_memory().unwrap();
         let cats = crate::db::categories(&conn).unwrap();
         let id = |n: &str| cats.iter().find(|c| c.name == n).unwrap().id;
-        add(&conn, date!(2026 - 11 - 30), 1000_00, id("Salary"), "").unwrap(); // earlier month
-        add(
-            &conn,
-            date!(2026 - 12 - 10),
-            300_00,
-            id("Rent / mortgage"),
-            "",
-        )
-        .unwrap();
-        add(&conn, date!(2026 - 12 - 01), 5000_00, id("Salary"), "").unwrap(); // added later, dated earlier
-        add(
-            &conn,
-            date!(2026 - 12 - 10),
-            50_00,
-            id("Food & groceries"),
-            "",
-        )
-        .unwrap();
-        let dec = list(&conn, date!(2026 - 12 - 01), date!(2026 - 12 - 31)).unwrap();
+        add(&conn, ymd(2026, 11, 30), 1000_00, id("Salary"), "").unwrap(); // earlier month
+        add(&conn, ymd(2026, 12, 10), 300_00, id("Rent / mortgage"), "").unwrap();
+        add(&conn, ymd(2026, 12, 1), 5000_00, id("Salary"), "").unwrap(); // added later, dated earlier
+        add(&conn, ymd(2026, 12, 10), 50_00, id("Food & groceries"), "").unwrap();
+        let dec = list(&conn, ymd(2026, 12, 1), ymd(2026, 12, 31)).unwrap();
         let balances: Vec<i64> = dec.iter().map(|e| e.balance).collect();
         // newest first: food (after rent, same day, higher id), rent, salary
         assert_eq!(balances, vec![5650_00, 5700_00, 6000_00]);

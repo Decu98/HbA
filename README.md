@@ -13,7 +13,7 @@ A modular desktop app for your home budget, built like an "SAP for the household
 
 You can turn modules on and off and reorder them in **Settings → Modules**. A module you turn off keeps its data.
 
-**Languages:** English, Polski, Deutsch, Español, Français, Українська. The app follows the system language on first start; change it under **Settings → Language**. Translations live in `assets/i18n/<code>.toml` as `"English" = "Translation"` pairs. `cargo test` fails if any catalog misses a string used in the UI or code, or still contains one that's no longer used. To add a language, copy `pl.toml`, translate it, and register it in `i18n::LANGUAGES` and `CATALOGS`.
+**Languages:** English, Polski, Deutsch, Español, Français, Українська. The app follows the system language on first start; change it under **Settings → Language**. Translations live in `core/assets/i18n/<code>.json` as `"English": "Translation"` pairs. `cargo test -p hba-core` fails if any catalog misses a string used in the UI or code, or still contains one that's no longer used. To add a language, copy `pl.json`, translate it, and register it in `i18n::LANGUAGES` and `CATALOGS`.
 
 ## AI assistants (MCP)
 
@@ -49,7 +49,7 @@ CSV exports go to `Documents/HbA`. Set the `HBA_DATA_DIR` environment variable t
 
 ## Install and update
 
-Download the archive for your platform from [Releases](https://github.com/Decu98/HbA/releases), unpack it and run `hba` (or `hba.exe`). The app checks for a newer release at startup. When it finds one, a banner appears; click **Update & restart**. You can also go to **Settings → Check for updates**. Downloads are verified against GitHub's SHA-256 digest before the app is replaced.
+Download the archive for your platform from [Releases](https://github.com/Decu98/HbA/releases), unpack it and run `hba` (or `hba.exe`). The app checks for a newer release at startup. When it finds one, a banner appears; click **Update & restart**. You can also go to **Settings → Check for updates**. The update uses the system's `curl` and `tar`, which are built into Windows 10 1803+, macOS and Linux. Each download is checked against GitHub's SHA-256 digest before the app is replaced.
 
 The builds are not code-signed yet. Windows SmartScreen and macOS Gatekeeper will warn you the first time you run the app (on macOS, right-click → Open).
 
@@ -75,17 +75,35 @@ hba screenshot --sample --page ledger --open date-picker --theme light --lang pl
 
 AI assistants get the same thing as the MCP tool `screenshot`, which returns the image directly. On every PR, CI renders all pages in both themes and uploads them as the `ui-screenshots` artifact.
 
+## Dependencies
+
+HbA keeps external crates to what can't reasonably be written in-house:
+
+- **Slint**: the UI toolkit.
+- **rusqlite**: bundled SQLite.
+- **serde / serde_json**: JSON for MCP, settings and catalogs.
+- **anyhow**: error handling.
+- **png, base64, sys-locale**: Slint already pulls these in, so dropping our own use wouldn't remove them.
+
+The rest is in-house:
+
+- Calendar math and the local date (`dates.rs`).
+- The user data folders (`db.rs`).
+- CSV export (`reports.rs`).
+- The updater: system `curl`/`tar` plus our own SHA-256 (`update.rs`). This avoids a TLS stack and C crypto build.
+- Embedded data as JSON instead of TOML.
 ## Development
 
 ```sh
-cargo run          # start the app
-cargo test         # core tests (ledger, budget, recurring, reports, benchmarks, migrations)
-cargo clippy --all-targets -- -D warnings
+cargo run                   # start the app
+cargo test -p hba-core      # core tests in seconds, no GUI build (ledger, budget, goals, reports, migrations...)
+cargo test --workspace      # everything
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 On Linux, Slint needs: `libfontconfig1-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev`.
 
-Layout: `src/lib.rs` holds the core with no UI code (one file per module, plus `db.rs` migrations and `money.rs`, which stores amounts as integer minor units). `src/main.rs` connects the core to the UI. `ui/app.slint` contains every page. `assets/benchmarks.toml` holds the statistics, with their sources.
+Layout: `core/` (crate `hba-core`, imported as `hba`) holds the core with no UI code (one file per module, plus `db.rs` migrations and `money.rs`, which stores amounts as integer minor units). `src/main.rs` connects the core to the UI. `ui/app.slint` contains every page; it is compiled in its own crate (`ui/`, `hba-ui`), so its large generated code is rebuilt only when the UI changes. For UI work run `cargo run --features live-preview`: the app reloads `ui/*.slint` on save, with no recompile. `core/assets/benchmarks.json` holds the statistics, with their sources.
 
 To add a module:
 1. Write `src/<module>.rs`.

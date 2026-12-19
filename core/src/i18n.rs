@@ -1,6 +1,6 @@
 //! Translations. English text is the key (gettext style), so a missing entry falls back to English.
-//! Catalogs are `assets/i18n/<code>.toml` files of `"English" = "Translation"` pairs, embedded in
-//! the binary. The tests check that every catalog covers every string the app uses.
+//! Catalogs are `assets/i18n/<code>.json` files: flat objects of `"English": "Translation"` pairs
+//! (placeholders `{0}`, `{1}`…), embedded in the binary. The tests check that every catalog covers every string the app uses.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock};
@@ -16,11 +16,11 @@ pub const LANGUAGES: &[(&str, &str)] = &[
 ];
 
 const CATALOGS: &[(&str, &str)] = &[
-    ("pl", include_str!("../assets/i18n/pl.toml")),
-    ("de", include_str!("../assets/i18n/de.toml")),
-    ("es", include_str!("../assets/i18n/es.toml")),
-    ("fr", include_str!("../assets/i18n/fr.toml")),
-    ("uk", include_str!("../assets/i18n/uk.toml")),
+    ("pl", include_str!("../assets/i18n/pl.json")),
+    ("de", include_str!("../assets/i18n/de.json")),
+    ("es", include_str!("../assets/i18n/es.json")),
+    ("fr", include_str!("../assets/i18n/fr.json")),
+    ("uk", include_str!("../assets/i18n/uk.json")),
 ];
 
 static ACTIVE: LazyLock<RwLock<(&'static str, HashMap<String, String>)>> =
@@ -31,7 +31,7 @@ fn catalog(code: &str) -> HashMap<String, String> {
         .iter()
         .find(|(c, _)| *c == code)
         .map(|(_, text)| {
-            toml::from_str(text).expect("embedded catalog is valid (checked by tests)")
+            serde_json::from_str(text).expect("embedded catalog is valid (checked by tests)")
         })
         .unwrap_or_default()
 }
@@ -53,12 +53,48 @@ pub fn language() -> &'static str {
 
 /// The system UI language if we have a catalog for it, else English.
 pub fn system_language() -> &'static str {
-    let locale = sys_locale::get_locale().unwrap_or_default().to_lowercase();
+    language_for(&system_locale().unwrap_or_default())
+}
+
+/// Catalog code for a locale tag such as "pl-PL", "pl_PL.UTF-8" or "de_DE@euro".
+/// Prefix matching on the lowercased tag is enough: "_", "." and "@" only follow the language.
+fn language_for(locale: &str) -> &'static str {
+    let locale = locale.to_lowercase();
     LANGUAGES
         .iter()
         .map(|(c, _)| *c)
         .find(|c| locale.starts_with(c))
         .unwrap_or("en")
+}
+
+#[cfg(windows)]
+fn system_locale() -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultLocaleName(name: *mut u16, len: i32) -> i32;
+    }
+    let mut buf = [0u16; 85]; // LOCALE_NAME_MAX_LENGTH
+                              // SAFETY: `buf` is valid for writes of the 85 u16 we pass as its length.
+    let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+    (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
+}
+
+#[cfg(not(windows))]
+fn system_locale() -> Option<String> {
+    let env = ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .find(|v| !matches!(v.as_str(), "" | "C" | "POSIX"));
+    #[cfg(target_os = "macos")]
+    // GUI apps usually get no LANG, so ask the system.
+    let env = env.or_else(|| {
+        let out = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleLocale"])
+            .output()
+            .ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+    });
+    env
 }
 
 pub fn tr(key: &str) -> String {
@@ -76,6 +112,15 @@ pub fn trf(key: &str, args: &[&dyn std::fmt::Display]) -> String {
     args.iter().enumerate().fold(tr(key), |s, (i, a)| {
         s.replace(&format!("{{{i}}}"), &a.to_string())
     })
+}
+
+/// Translates each part of a `Parent › Child` category path (built-in names are translation keys,
+/// custom names pass through unchanged).
+pub fn tr_path(path: &str) -> String {
+    path.split(crate::db::PATH_SEPARATOR)
+        .map(tr)
+        .collect::<Vec<_>>()
+        .join(crate::db::PATH_SEPARATOR)
 }
 
 pub const MONTHS: [&str; 12] = [
@@ -121,7 +166,7 @@ pub const MONTHS_IN_DATE: [&str; 12] = [
 ];
 
 /// `Friday, 18 December` in the active language's word order and grammar.
-pub fn day_month(d: time::Date) -> String {
+pub fn day_month(d: crate::dates::Date) -> String {
     let i = d.month() as usize - 1;
     let month = ACTIVE
         .read()
@@ -130,11 +175,24 @@ pub fn day_month(d: time::Date) -> String {
         .get(MONTHS_IN_DATE[i])
         .cloned()
         .unwrap_or_else(|| tr(MONTHS[i]));
-    let weekday = tr(WEEKDAYS[d.weekday().number_days_from_monday() as usize]);
+    let weekday = tr(WEEKDAYS[d.weekday_from_monday() as usize]);
     trf("{0}, {1} {2}", &[&weekday, &d.day(), &month])
 }
 
-pub fn month_year(d: time::Date) -> String {
+/// `April 2027` with the month in its in-date form (Polish `kwietnia 2027`), for phrases like "by …".
+pub fn month_year_in_date(d: crate::dates::Date) -> String {
+    let i = usize::from(d.month()) - 1;
+    let month = ACTIVE
+        .read()
+        .expect("i18n lock")
+        .1
+        .get(MONTHS_IN_DATE[i])
+        .cloned()
+        .unwrap_or_else(|| tr(MONTHS[i]));
+    format!("{month} {}", d.year())
+}
+
+pub fn month_year(d: crate::dates::Date) -> String {
     format!("{} {}", tr(MONTHS[d.month() as usize - 1]), d.year())
 }
 
@@ -143,9 +201,33 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
+    #[test]
+    fn language_for_matches_locale_tags() {
+        for (tag, want) in [
+            ("pl-PL", "pl"),
+            ("pl_PL.UTF-8", "pl"),
+            ("de_DE@euro", "de"),
+            ("uk-UA", "uk"),
+            ("UK", "uk"),
+            ("en-US", "en"),
+            ("C", "en"),
+            ("", "en"),
+            ("zh-CN", "en"),
+        ] {
+            assert_eq!(language_for(tag), want, "{tag}");
+        }
+        let _ = system_locale(); // must not panic; value depends on the machine
+    }
+
     /// Literal keys passed to `marker` in `source`, e.g. `tr("…")` or `I18n.t("…")`.
     fn literal_keys(source: &str, marker: &str, out: &mut BTreeSet<String>) {
-        for part in source.split(marker).skip(1) {
+        for (at, _) in source.match_indices(marker) {
+            // Whole calls only: `push_str("…")` must not count as `tr("…")`.
+            let before = source[..at].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let part = &source[at + marker.len()..];
             // rustfmt may put the literal on the next line: `tr(\n    "…")`.
             if let Some(rest) = part.trim_start().strip_prefix('"') {
                 if let Some(end) = rest.find('"') {
@@ -158,15 +240,17 @@ mod tests {
     /// Every string the app translates: literals in the UI and Rust code plus data-driven labels.
     fn used_keys() -> BTreeSet<String> {
         let mut keys = BTreeSet::new();
-        literal_keys(include_str!("../ui/app.slint"), "I18n.t(", &mut keys);
+        literal_keys(include_str!("../../ui/app.slint"), "I18n.t(", &mut keys);
         for src in [
-            include_str!("main.rs"),
+            include_str!("../../src/main.rs"),
             include_str!("money.rs"),
             include_str!("dates.rs"),
             include_str!("ledger.rs"),
             include_str!("budget.rs"),
             include_str!("recurring.rs"),
             include_str!("reports.rs"),
+            include_str!("goals.rs"),
+            include_str!("categories.rs"),
         ] {
             literal_keys(src, "tr(", &mut keys);
             literal_keys(src, "trf(", &mut keys);
@@ -184,7 +268,7 @@ mod tests {
             keys.extend([r.name.clone(), r.note.clone()]);
         }
         keys.extend(
-            crate::reports::builtin(time::macros::date!(2026 - 01 - 15))
+            crate::reports::builtin(crate::dates::ymd(2026, 1, 15))
                 .iter()
                 .map(|(n, _)| n.to_string()),
         );
@@ -228,7 +312,7 @@ mod tests {
         assert_eq!(set_language("pl"), "pl");
         assert_ne!(tr("Dashboard"), "Dashboard");
         assert_eq!(
-            day_month(time::macros::date!(2026 - 12 - 16)),
+            day_month(crate::dates::ymd(2026, 12, 16)),
             "Środa, 16 grudnia"
         );
         assert_eq!(tr("no such key"), "no such key");

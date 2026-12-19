@@ -4,9 +4,13 @@
 
 pub mod benchmarks;
 pub mod budget;
+pub mod categories;
+pub mod codec;
 pub mod dates;
 pub mod db;
 pub mod demo;
+pub mod err;
+pub mod goals;
 pub mod i18n;
 pub mod ledger;
 pub mod mcp;

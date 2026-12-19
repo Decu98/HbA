@@ -1,11 +1,12 @@
 //! SQLite storage in the per-user OS data folder (survives removing the app binary).
 
-use anyhow::{Context, Result};
+use crate::err::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::PathBuf;
 
 /// Append-only: each entry upgrades the schema by one `user_version`. Never edit a shipped entry.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE categories (
     id INTEGER PRIMARY KEY,
@@ -60,16 +61,75 @@ INSERT INTO categories (name, kind, grp) VALUES
     ('Insurance', 'expense', 'insurance'),
     ('Other expenses', 'expense', 'other'),
     ('Savings & investments', 'expense', 'savings');
-"#];
+"#,
+    // v2: subcategories (one level, `parent_id`), savings goals / investments and their contributions.
+    r#"
+ALTER TABLE categories ADD COLUMN parent_id INTEGER REFERENCES categories(id);
+CREATE INDEX ix_categories_parent ON categories(parent_id);
+CREATE TABLE goals (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    target INTEGER NOT NULL CHECK (target > 0),
+    target_date TEXT,
+    current_value INTEGER CHECK (current_value IS NULL OR current_value >= 0),
+    created TEXT NOT NULL DEFAULT (date('now'))
+);
+CREATE TABLE goal_contributions (
+    id INTEGER PRIMARY KEY,
+    goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    date TEXT NOT NULL,
+    amount INTEGER NOT NULL CHECK (amount != 0),
+    note TEXT NOT NULL DEFAULT '',
+    transaction_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL
+);
+CREATE INDEX ix_goal_contributions_goal ON goal_contributions(goal_id);
+"#,
+];
 
 /// `HBA_DATA_DIR` overrides the location (portable installs, testing without touching real data).
 pub fn data_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("HBA_DATA_DIR") {
         return Ok(dir.into());
     }
-    let dirs = directories::ProjectDirs::from("", "", "HbA")
-        .context("cannot determine the user data folder")?;
-    Ok(dirs.data_dir().to_path_buf())
+    platform_data_dir().context("cannot determine the user data folder")
+}
+
+fn env_dir(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+/// Same locations the `directories` crate used, so existing data is found:
+/// Windows `%APPDATA%\HbA\data`, macOS `~/Library/Application Support/HbA`,
+/// Linux `$XDG_DATA_HOME/hba` or `~/.local/share/hba`.
+fn platform_data_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        Some(env_dir("APPDATA")?.join("HbA").join("data"))
+    } else if cfg!(target_os = "macos") {
+        Some(env_dir("HOME")?.join("Library/Application Support/HbA"))
+    } else {
+        let base =
+            env_dir("XDG_DATA_HOME").or_else(|| Some(env_dir("HOME")?.join(".local/share")))?;
+        Some(base.join("hba"))
+    }
+}
+
+/// Where CSV exports go: `<Documents>/HbA`, falling back to the data folder.
+/// shortcut: Windows uses `%USERPROFILE%\Documents` and Linux reads `XDG_DOCUMENTS_DIR` from the
+/// environment only, so a relocated Documents folder (e.g. OneDrive) is not followed; the status
+/// bar always shows the full path. Use SHGetKnownFolderPath / user-dirs.dirs if that matters.
+pub fn exports_dir() -> Result<PathBuf> {
+    let documents = if cfg!(windows) {
+        env_dir("USERPROFILE").map(|h| h.join("Documents"))
+    } else {
+        env_dir("XDG_DOCUMENTS_DIR").or_else(|| env_dir("HOME").map(|h| h.join("Documents")))
+    };
+    match documents.filter(|d| d.is_dir()) {
+        Some(d) => Ok(d.join("HbA")),
+        None => Ok(data_dir()?.join("exports")),
+    }
 }
 
 /// Opens (creating if needed) the user's database and brings its schema up to date.
@@ -122,17 +182,34 @@ pub struct Category {
     pub name: String,
     pub income: bool,
     pub group: String,
+    /// Set for subcategories (one level deep).
+    pub parent_id: Option<i64>,
+    /// "Parent › Child" for subcategories, otherwise the name (English source names; translate
+    /// each part with `i18n::tr_path`).
+    pub path: String,
 }
 
+/// Separator between a category and its subcategory in display paths.
+pub const PATH_SEPARATOR: &str = " › ";
+
+/// SQL expression for a category's display path; needs `c` (category) and `p` (LEFT JOINed parent).
+pub const PATH_SQL: &str = "CASE WHEN p.id IS NULL THEN c.name ELSE p.name || ' › ' || c.name END";
+
+/// All categories: income first, each parent followed by its subcategories.
 pub fn categories(conn: &Connection) -> Result<Vec<Category>> {
-    let mut stmt = conn
-        .prepare("SELECT id, name, kind = 'income', grp FROM categories ORDER BY kind DESC, id")?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT c.id, c.name, c.kind = 'income', c.grp, c.parent_id, {PATH_SQL}
+         FROM categories c LEFT JOIN categories p ON p.id = c.parent_id
+         ORDER BY c.kind DESC, COALESCE(c.parent_id, c.id), c.parent_id IS NOT NULL, c.id"
+    ))?;
     let rows = stmt.query_map([], |r| {
         Ok(Category {
             id: r.get(0)?,
             name: r.get(1)?,
             income: r.get(2)?,
             group: r.get(3)?,
+            parent_id: r.get(4)?,
+            path: r.get(5)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

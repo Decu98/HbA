@@ -1,7 +1,7 @@
 //! Money is stored as i64 minor units (grosze, cents) so sums never drift.
 
+use crate::err::{bail, Result};
 use crate::i18n::{tr, trf};
-use anyhow::{bail, Result};
 
 /// Parses user input like `12`, `12.5`, `1 234,56` into minor units. Rejects negatives and >2 decimals.
 pub fn parse(input: &str) -> Result<i64> {
@@ -23,7 +23,7 @@ pub fn parse(input: &str) -> Result<i64> {
     whole
         .checked_mul(100)
         .and_then(|w| w.checked_add(frac))
-        .ok_or_else(|| anyhow::anyhow!(tr("Amount is too large.")))
+        .ok_or_else(|| crate::error!(tr("Amount is too large.")))
 }
 
 /// Formats minor units as `1 234.56` (thin grouping for readability).

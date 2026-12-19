@@ -48,6 +48,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -55,10 +57,16 @@ jobs:
         with:
           key: release-${{ matrix.target }}
           cache-on-failure: true
+          cache-workspace-crates: true
+      # Lets Cargo reuse the cached UI crate when ui/ is unchanged since the cache (see script).
+      - run: bash .github/restore-mtime.sh restore
+        shell: bash
       - name: Linux build dependencies (Slint)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxcb-shape0-dev libxcb-xfixes0-dev
       - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: bash .github/restore-mtime.sh record
+        shell: bash
       # The updater expects `hba-<target>.<zip|tar.gz>` with the binary at the archive root.
       - name: Package (Windows)
         if: runner.os == 'Windows'

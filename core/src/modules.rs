@@ -2,7 +2,7 @@
 //! adding one means: write the file, add an entry here, add its page. Users enable,
 //! disable and reorder modules in Settings; a disabled module keeps its data.
 
-use anyhow::Result;
+use crate::err::Result;
 use rusqlite::Connection;
 
 pub struct ModuleInfo {
@@ -44,6 +44,18 @@ pub const REGISTRY: &[ModuleInfo] = &[
         sap: "Reporting",
         description: "Built-in and custom reports, CSV export",
     },
+    ModuleInfo {
+        id: "goals",
+        name: "Goals & investments",
+        sap: "PS",
+        description: "Saving targets and investments with progress tracking",
+    },
+    ModuleInfo {
+        id: "categories",
+        name: "Categories",
+        sap: "MD",
+        description: "Your own categories and subcategories",
+    },
 ];
 
 pub fn info(id: &str) -> Option<&'static ModuleInfo> {
@@ -51,15 +63,42 @@ pub fn info(id: &str) -> Option<&'static ModuleInfo> {
 }
 
 /// Enabled module ids in the user's order. Unknown ids (from a newer/older build) are dropped.
+/// Modules added in an update are switched on once (appended), so users actually see them;
+/// `modules_known` remembers which ones the user has already been offered.
 pub fn enabled(conn: &Connection) -> Result<Vec<String>> {
-    let ids: Vec<String> = match crate::db::get_setting(conn, "modules")? {
-        Some(json) => serde_json::from_str(&json).unwrap_or_default(),
-        None => REGISTRY.iter().map(|m| m.id.to_string()).collect(),
+    let Some(json) = crate::db::get_setting(conn, "modules")? else {
+        return Ok(REGISTRY.iter().map(|m| m.id.to_string()).collect());
     };
-    Ok(ids.into_iter().filter(|id| info(id).is_some()).collect())
+    let mut ids: Vec<String> = serde_json::from_str(&json).unwrap_or_default();
+    ids.retain(|id| info(id).is_some());
+    let known: Vec<String> = match crate::db::get_setting(conn, "modules_known")? {
+        Some(k) => serde_json::from_str(&k).unwrap_or_default(),
+        // Before `modules_known` existed, the original five modules were the ones on offer.
+        None => ["ledger", "budget", "recurring", "benchmarks", "reports"]
+            .map(String::from)
+            .to_vec(),
+    };
+    let new: Vec<String> = REGISTRY
+        .iter()
+        .map(|m| m.id.to_string())
+        .filter(|id| !known.contains(id))
+        .collect();
+    if !new.is_empty() {
+        ids.extend(
+            new.iter()
+                .filter(|id| !ids.contains(id))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        set_enabled(conn, &ids)?;
+    }
+    Ok(ids)
 }
 
+/// Saves the user's choice and marks every current module as offered.
 pub fn set_enabled(conn: &Connection, ids: &[String]) -> Result<()> {
+    let all: Vec<&str> = REGISTRY.iter().map(|m| m.id).collect();
+    crate::db::set_setting(conn, "modules_known", &serde_json::to_string(&all)?)?;
     crate::db::set_setting(conn, "modules", &serde_json::to_string(ids)?)
 }
 
@@ -94,5 +133,32 @@ mod tests {
         assert_eq!(all.len(), REGISTRY.len());
         assert_eq!((all[0].0.id, all[0].1), ("reports", true));
         assert!(!all[2].1);
+    }
+
+    #[test]
+    fn modules_added_by_an_update_are_switched_on_once() {
+        let conn = crate::db::open_in_memory().unwrap();
+        // A user from before goals/categories existed, who had turned Benchmarks off.
+        crate::db::set_setting(
+            &conn,
+            "modules",
+            r#"["ledger","budget","recurring","reports"]"#,
+        )
+        .unwrap();
+        let ids = enabled(&conn).unwrap();
+        assert_eq!(
+            ids,
+            vec![
+                "ledger",
+                "budget",
+                "recurring",
+                "reports",
+                "goals",
+                "categories"
+            ]
+        );
+        // Turning a new module off sticks.
+        set_enabled(&conn, &["ledger".to_string(), "goals".to_string()]).unwrap();
+        assert_eq!(enabled(&conn).unwrap(), vec!["ledger", "goals"]);
     }
 }
