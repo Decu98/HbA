@@ -15,6 +15,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use hba_ui::*;
 
+mod ledger_form;
 mod pages;
 mod screenshot;
 
@@ -389,6 +390,7 @@ fn refresh(ui: &AppWindow, app: &mut App) -> Result<()> {
     ui.set_ledger_income(app.money(l_income).into());
     ui.set_ledger_expense(app.money(l_expense).into());
     ui.set_ledger_net(app.money(l_income - l_expense).into());
+    ledger_form::refresh(ui, app, today)?;
     ui.set_ledger_days(model(ledger_days(ui, app, today)));
 
     // Benchmarks (last 12 full months up to today)
@@ -520,6 +522,8 @@ fn cashflow(app: &App, month_from: dates::Date, month_to: dates::Date) -> Result
 
 /// The month's postings, filtered by the search box and kind filter, grouped by day (newest first).
 fn ledger_days(ui: &AppWindow, app: &App, today: dates::Date) -> Vec<LedgerDay> {
+    let accounts = ledger_form::account_names();
+    let with_files = hba::attachments::counts(&app.conn).unwrap_or_default();
     let query = ui.get_ledger_query().trim().to_lowercase();
     let filter = ui.get_ledger_filter(); // 0 all, 1 expenses, 2 income
     let signed = |e: &ledger::Entry| if e.income { e.amount } else { -e.amount };
@@ -530,6 +534,7 @@ fn ledger_days(ui: &AppWindow, app: &App, today: dates::Date) -> Vec<LedgerDay> 
         let text_ok = query.is_empty()
             || tr_path(&e.category).to_lowercase().contains(&query)
             || e.note.to_lowercase().contains(&query)
+            || e.payee.to_lowercase().contains(&query)
             || money::format(e.amount).replace(' ', "").contains(&query);
         if !(kind_ok && text_ok) {
             continue;
@@ -565,6 +570,19 @@ fn ledger_days(ui: &AppWindow, app: &App, today: dates::Date) -> Vec<LedgerDay> 
                                 .to_uppercase()
                                 .into(),
                             balance_negative: e.balance < 0,
+                            payee: e.payee.clone().into(),
+                            account: accounts
+                                .get(&e.account_id)
+                                .cloned()
+                                .unwrap_or_default()
+                                .into(),
+                            orig: e
+                                .orig
+                                .as_ref()
+                                .map(|(v, c)| format!("{} {c}", money::format(*v)))
+                                .unwrap_or_default()
+                                .into(),
+                            attachments: with_files.contains_key(&e.id),
                         })
                         .collect(),
                 ),
@@ -587,6 +605,11 @@ fn form_date(y: i32, m: i32, d: i32) -> Option<dates::Date> {
 fn reset_form(ui: &AppWindow) {
     ui.set_form_amount("".into());
     ui.set_form_note("".into());
+    ui.set_form_payee("".into());
+    ui.set_form_tax(0);
+    ui.set_form_shared(false);
+    ui.set_attach_path("".into());
+    ledger_form::clear_pending();
     ui.set_editing_id(-1);
 }
 
@@ -1249,51 +1272,26 @@ fn build_ui(
         }};
     }
 
-    on!(on_save_entry, |ui, a| {
-        let date = form_date(ui.get_form_y(), ui.get_form_m(), ui.get_form_d())
-            .context(tr("Choose a date."))?;
-        let income = ui.get_form_kind() == 1;
-        let category = a
-            .cats
-            .iter()
-            .filter(|c| c.income == income)
-            .nth(ui.get_form_cat() as usize)
-            .context(tr("Choose a category."))?
-            .id;
-        let amount = money::parse(&ui.get_form_amount())?;
-        let note = ui.get_form_note();
-        let editing = ui.get_editing_id();
-        let msg = if editing >= 0 {
-            ledger::update(&a.conn, editing.into(), date, amount, category, &note)?;
-            tr("Posting updated.")
-        } else {
-            ledger::add(&a.conn, date, amount, category, &note)?;
-            tr("Posting added.")
-        };
-        reset_form(ui);
-        a.ledger_month = date;
-        Ok(msg)
-    });
-    on!(on_edit_entry, |ui, a, id| {
-        let e = a
-            .ledger_entries
-            .iter()
-            .find(|e| e.id == i64::from(id))
-            .context(tr("This posting no longer exists."))?;
-        let cat_index = a
-            .cats
-            .iter()
-            .filter(|c| c.income == e.income)
-            .position(|c| c.id == e.category_id)
-            .unwrap_or(0);
-        ui.set_form_kind(i32::from(e.income));
-        ui.set_form_cat(cat_index as i32);
-        set_form_date(ui, dates::parse(&e.date)?);
-        ui.set_form_amount(money::format(e.amount).replace(' ', "").into());
-        ui.set_form_note(e.note.clone().into());
-        ui.set_editing_id(id);
-        Ok(String::new())
-    });
+    on!(on_save_entry, |ui, a| ledger_form::save(ui, a));
+    on!(on_edit_entry, |ui, a, id| ledger_form::load(ui, a, id));
+    on!(on_attach_file, |ui, a, path| ledger_form::attach(
+        ui, a, &path
+    ));
+    on!(on_attach_quick, |ui, a, i| ledger_form::attach_quick(
+        ui, a, i
+    ));
+    on!(on_open_attachment, |ui, a, i| ledger_form::open(ui, a, i));
+    on!(on_remove_attachment, |ui, a, i| ledger_form::remove(
+        ui, a, i
+    ));
+    on!(on_convert_to_transfer, |ui, a| ledger_form::convert(ui, a));
+    {
+        let app = app.clone();
+        ui.on_posting_fx(move |amount, code, y, m, d| match app.try_borrow() {
+            Ok(a) => ledger_form::fx_preview(&a, &amount, &code, y, m, d).into(),
+            Err(_) => "".into(),
+        });
+    }
     on!(on_cancel_edit, |ui, _a| {
         reset_form(ui);
         Ok(String::new())
@@ -1305,13 +1303,7 @@ fn build_ui(
     on!(on_ledger_refresh, |_ui, _a| Ok(String::new()));
     on!(on_undo_delete, |ui, a| {
         let e = a.last_deleted.take().context("nothing to undo")?;
-        ledger::add(
-            &a.conn,
-            dates::parse(&e.date)?,
-            e.amount,
-            e.category_id,
-            &e.note,
-        )?;
+        ledger::add_posting(&a.conn, &ledger_form::posting_of(&e)?)?;
         ui.set_can_undo(false);
         Ok(tr("Posting restored."))
     });
