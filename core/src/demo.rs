@@ -145,7 +145,57 @@ fn seed_household(_conn: &Connection, _today: Date) -> Result<()> {
 }
 
 /// Sample data for the Cash-flow forecast page (screenshots, `--sample`).
-fn seed_forecast(_conn: &Connection, _today: Date) -> Result<()> {
+fn seed_forecast(conn: &Connection, today: Date) -> Result<()> {
+    let cats = db::categories(conn)?;
+    let id = |name: &str| -> Result<i64> {
+        Ok(cats
+            .iter()
+            .find(|c| c.name == name)
+            .with_context(|| format!("category {name}"))?
+            .id)
+    };
+    // Salary and rent continue from next month (this month's are already in the ledger).
+    let next_month = dates::add_months(dates::month_bounds(today).0, 1);
+    for (name, amount, cat, interval, start, end) in [
+        ("Salary", 8_200_00, "Salary", "monthly", next_month, None),
+        (
+            "Rent",
+            2_500_00,
+            "Rent / mortgage",
+            "monthly",
+            next_month.plus_days(2),
+            None,
+        ),
+        // 3 of 10 payments are due by today and get posted below.
+        (
+            "Laptop 0% (10 raty)",
+            499_99,
+            "Household & furnishings",
+            "monthly",
+            dates::add_months(today, -2),
+            Some(10),
+        ),
+        (
+            "Home insurance",
+            1_480_00,
+            "Insurance",
+            "yearly",
+            today.plus_days(9),
+            None,
+        ),
+    ] {
+        recurring::add_full(
+            conn,
+            name,
+            amount,
+            id(cat)?,
+            interval,
+            start,
+            end,
+            db::DEFAULT_ACCOUNT,
+        )?;
+    }
+    recurring::post_due(conn, today)?;
     Ok(())
 }
 
@@ -172,6 +222,8 @@ mod tests {
         let all = ledger::list(&conn, ymd(2026, 1, 1), ymd(2027, 12, 31)).unwrap();
         assert!(all.iter().all(|e| e.date.as_str() <= "2026-12-18"));
         assert!(all.iter().any(|e| e.date.starts_with("2026-07")));
-        assert_eq!(recurring::list(&conn).unwrap().len(), 2);
+        let bills = recurring::list(&conn).unwrap();
+        let laptop = bills.iter().find(|b| b.end_count.is_some()).unwrap();
+        assert_eq!((laptop.posted, laptop.remaining), (3, Some(7)));
     }
 }

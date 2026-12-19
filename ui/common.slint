@@ -128,7 +128,7 @@ export struct NavItem { id: string, title: string, sap: string }
 // value/value2/mark are 0..1 of the track; mark < 0 hides the marker.
 export struct Bar { label: string, value: float, value2: float, dual: bool, mark: float, text: string, warn: bool }
 export struct BudgetLine { cat-index: int, name: string, group: string, actual: string, note: string, ratio: float, over: bool, has-plan: bool }
-export struct Bill { id: int, name: string, amount: string, monthly: string, category: string, group: string, interval: string, next-due: string, soon: bool, income: bool }
+export struct Bill { id: int, name: string, amount: string, monthly: string, category: string, group: string, interval: string, next-due: string, soon: bool, income: bool, installment: bool, finished: bool, progress: string }
 export struct BenchRow { label: string, group: string, you: float, typical: float, detail: string, delta: string, trend: int }
 export struct ReportRow { key: string, income: string, expense: string, net: string, negative: bool }
 export struct ModuleRow { name: string, sap: string, description: string, enabled: bool }
@@ -1058,7 +1058,7 @@ export component BillRowView inherits RowShell {
     in property <Bill> bill;
     callback delete;
     min-height: 70px;
-    label: root.bill.name + ", " + root.bill.amount + ", " + root.bill.next-due;
+    label: root.bill.name + ", " + root.bill.amount + ", " + root.bill.next-due + (root.bill.progress != "" ? ", " + root.bill.progress : "");
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -1076,13 +1076,22 @@ export component BillRowView inherits RowShell {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
-            T {
-                text: root.bill.name;
-                font-weight: 600;
-                overflow: elide;
+            HorizontalLayout {
+                spacing: 8px;
+                T {
+                    text: root.bill.name;
+                    horizontal-stretch: 1;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                if root.bill.installment: Pill {
+                    height: 20px;
+                    text: I18n.t("Installment");
+                    tone: root.bill.finished ? Theme.muted : Theme.teal;
+                }
             }
             Muted {
-                text: root.bill.category + " · " + root.bill.interval;
+                text: root.bill.category + " · " + root.bill.interval + (root.bill.progress != "" ? " · " + root.bill.progress : "");
                 font-size: 12px;
                 wrap: no-wrap;
                 overflow: elide;
@@ -1096,7 +1105,7 @@ export component BillRowView inherits RowShell {
                 horizontal-alignment: right;
                 font-size: 15px;
                 font-weight: 700;
-                color: root.bill.income ? Theme.green : Theme.text;
+                color: root.bill.finished ? Theme.muted : root.bill.income ? Theme.green : Theme.text;
             }
             T {
                 text: root.bill.next-due;
