@@ -398,12 +398,60 @@ fn seed_forecast(conn: &Connection, today: Date) -> Result<()> {
 }
 
 /// Sample data for the Loans & mortgages page (screenshots, `--sample`).
-fn seed_loans(_conn: &Connection, _today: Date) -> Result<()> {
+fn seed_loans(conn: &Connection, today: Date) -> Result<()> {
+    use crate::loans::{self, Effect, Kind};
+    let start = dates::add_months(dates::month_bounds(today).0, -36).plus_days(9);
+    let id = loans::add(conn, "Mortgage", 450_000_00, 685, start, 300, Kind::Annuity)?;
+    loans::add_rate_change(conn, id, dates::add_months(start, 18), 595)?;
+    loans::add_overpayment(
+        conn,
+        id,
+        dates::add_months(start, 24),
+        20_000_00,
+        Effect::Shorten,
+    )?;
     Ok(())
 }
 
 /// Sample data for the Taxes page (screenshots, `--sample`).
-fn seed_taxes(_conn: &Connection, _today: Date) -> Result<()> {
+fn seed_taxes(conn: &Connection, today: Date) -> Result<()> {
+    use crate::{bonds, tax};
+    conn.execute(
+        "UPDATE transactions SET tax_tag = 'internet' WHERE note = 'Orange fibre'",
+        [],
+    )?;
+    let other: i64 = conn.query_row(
+        "SELECT id FROM categories WHERE name = 'Other expenses'",
+        [],
+        |r| r.get(0),
+    )?;
+    let gift = ledger::add(
+        conn,
+        dates::month_bounds(today).0.plus_days(1),
+        300_00,
+        other,
+        "WOŚP donation",
+    )?;
+    tax::set_tag(conn, gift, Some("donation"))?;
+    conn.execute(
+        "UPDATE goals SET wrapper = 'ike' WHERE name = 'ETF portfolio'",
+        [],
+    )?;
+    // Series codes name the maturity month: buy month + the bond's lifetime.
+    for (product, months, back, units, rate, margin) in [
+        ("EDO", 120, 21, 100, 655, 200),
+        ("COI", 48, 9, 50, 615, 150),
+    ] {
+        let buy = dates::add_months(today, -back);
+        let due = dates::add_months(buy, months);
+        let series = format!("{product}{:02}{:02}", due.month(), due.year() % 100);
+        bonds::add(conn, None, &series, buy, units, rate, margin)?;
+    }
+    for back in 1..=24 {
+        let m = dates::add_months(today, -back);
+        let yoy = 250 + i64::from(back * 53 % 23) * 10; // 2.5–4.7 %, deterministic
+        bonds::set_cpi(conn, &format!("{:04}-{:02}", m.year(), m.month()), yoy)?;
+    }
     Ok(())
 }
 
