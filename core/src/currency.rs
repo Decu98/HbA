@@ -18,6 +18,14 @@ pub const COMMON: &[&str] = &[
 /// NBP rates are published on business days; look back this far for the last one.
 const LOOKBACK_DAYS: i64 = 10;
 
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
+
+thread_local! {
+    /// Currency → when its last download failed.
+    static FAILED: std::cell::RefCell<std::collections::HashMap<String, std::time::Instant>> =
+        Default::default();
+}
+
 /// The app's own currency (setting `currency`, PLN by default).
 pub fn base(conn: &Connection) -> Result<String> {
     Ok(crate::db::get_setting(conn, "currency")?.unwrap_or_else(|| "PLN".into()))
@@ -38,7 +46,29 @@ pub fn pln_rate(conn: &Connection, code: &str, date: Date) -> Result<i64> {
     if let Some(r) = cached(conn, &code, date)? {
         return Ok(r);
     }
-    let fetched = fetch(&code, date.plus_days(-LOOKBACK_DAYS), date)?;
+    // Offline: after a failed download, don't try that currency again for a while, so views that
+    // refresh after every action don't stall on the network each time.
+    let failed = FAILED.with(|f| {
+        f.borrow()
+            .get(&code)
+            .is_some_and(|t| t.elapsed() < RETRY_AFTER)
+    });
+    if failed {
+        bail!(trf(
+            "Could not download the {0} exchange rate from NBP.",
+            &[&code]
+        ));
+    }
+    let fetched = match fetch(&code, date.plus_days(-LOOKBACK_DAYS), date) {
+        Ok(f) => f,
+        Err(e) => {
+            FAILED.with(|f| {
+                f.borrow_mut()
+                    .insert(code.clone(), std::time::Instant::now())
+            });
+            return Err(e);
+        }
+    };
     store(conn, &code, &fetched)?;
     cached(conn, &code, date)?.context(trf(
         "No NBP exchange rate for {0} around {1}.",
