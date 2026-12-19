@@ -140,6 +140,9 @@ export component AppWindow inherits Window {
     in property <float> budget-used: -1;
     in property <[BudgetLine]> budget-lines;
     in-out property <int> budget-filter; // 0 all, 1 with plan, 2 over plan
+    in property <[string]> budget-members; // "Everyone" then each household member; empty = no household
+    in-out property <int> budget-member; // index into budget-members
+    in property <string> budget-member-note;
     in-out property <int> plan-cat; // index into expense-names
     in-out property <string> plan-amount;
     in property <string> plan-suggestion;
@@ -384,7 +387,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     T {
-                        text: (root.updating ? I18n.t("Downloading update…") : I18n.t("A new version is available:")) + " v" + root.update-version;
+                        text: (root.updating ? I18n.t("Downloading updateâ€¦") : I18n.t("A new version is available:")) + " v" + root.update-version;
                         color: Colors.white;
                         horizontal-stretch: 1;
                         font-weight: 600;
@@ -511,7 +514,7 @@ export component AppWindow inherits Window {
                                         overflow: elide;
                                     }
                                     Muted {
-                                        text: b.next-due + " · " + b.category;
+                                        text: b.next-due + " Â· " + b.category;
                                         font-size: 11px;
                                         wrap: no-wrap;
                                         overflow: elide;
@@ -840,16 +843,33 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                if root.budget-members.length > 0: HorizontalLayout {
+                    spacing: 12px;
+                    Segmented {
+                        width: Math.min(120px * root.budget-members.length, 520px);
+                        items: root.budget-members;
+                        current <=> root.budget-member;
+                        changed(i) => {
+                            root.budget-refresh();
+                        }
+                    }
+                    Muted {
+                        text: root.budget-member-note;
+                        horizontal-stretch: 1;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+                }
                 HorizontalLayout {
                     spacing: 16px;
                     Kpi {
-                        label: I18n.t("Planned");
+                        label: root.budget-member > 0 ? I18n.t("Their share of the plan") : I18n.t("Planned");
                         value: root.budget-planned;
                         icon: @image-url("icons/budget.svg");
                         tone: Theme.accent;
                     }
                     Kpi {
-                        label: I18n.t("Spent on planned categories");
+                        label: root.budget-member > 0 ? I18n.t("Their spending") : I18n.t("Spent on planned categories");
                         value: root.budget-spent;
                         icon: @image-url("icons/expense.svg");
                         tone: Theme.orange;
@@ -1497,7 +1517,7 @@ export component AppWindow inherits Window {
                 spacing: 16px;
                 PageHeader {
                     title: I18n.t("Goals & investments");
-                    subtitle: I18n.t("Save towards anything: a wedding, stocks, a savings account, a new GPU…");
+                    subtitle: I18n.t("Save towards anything: a wedding, stocks, a savings account, a new GPUâ€¦");
                     VerticalLayout {
                         alignment: center;
                         Btn {
