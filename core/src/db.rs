@@ -85,7 +85,139 @@ CREATE TABLE goal_contributions (
 );
 CREATE INDEX ix_goal_contributions_goal ON goal_contributions(goal_id);
 "#,
+    // v3: the data model for import, accounts/net worth, shared budgets, forecasting, loans and
+    // taxes, in one step. Transactions gain an account, payee, import id (deduplication), payer,
+    // shared flag and tax tag; existing postings go to the seeded "Main account".
+    r#"
+CREATE TABLE members (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    -- default weight when a shared expense is split (e.g. 50/50, or 60/40 by income)
+    share INTEGER NOT NULL DEFAULT 1 CHECK (share >= 0)
+);
+CREATE TABLE accounts (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('checking', 'savings', 'cash', 'credit', 'investment', 'other')),
+    opening_balance INTEGER NOT NULL DEFAULT 0,
+    -- NULL: shared by the household; otherwise private to that member
+    owner_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
+    closed INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO accounts (id, name, kind) VALUES (1, 'Main account', 'checking');
+
+ALTER TABLE transactions ADD COLUMN account_id INTEGER REFERENCES accounts(id);
+UPDATE transactions SET account_id = 1;
+ALTER TABLE transactions ADD COLUMN payee TEXT NOT NULL DEFAULT '';
+-- bank transaction id, or a synthetic one; unique per account so re-imports are skipped
+ALTER TABLE transactions ADD COLUMN import_id TEXT;
+ALTER TABLE transactions ADD COLUMN paid_by INTEGER REFERENCES members(id) ON DELETE SET NULL;
+ALTER TABLE transactions ADD COLUMN shared INTEGER NOT NULL DEFAULT 0;
+-- PIT deduction kind (e.g. 'internet', 'thermo', 'donation', 'rehab', 'ikze'), NULL if none
+ALTER TABLE transactions ADD COLUMN tax_tag TEXT;
+CREATE INDEX ix_transactions_account ON transactions(account_id, date);
+CREATE UNIQUE INDEX ix_transactions_import ON transactions(account_id, import_id) WHERE import_id IS NOT NULL;
+
+-- Money moved between own accounts: not income or spending, so budgets and reports ignore it.
+CREATE TABLE transfers (
+    id INTEGER PRIMARY KEY,
+    date TEXT NOT NULL,
+    from_account INTEGER NOT NULL REFERENCES accounts(id),
+    to_account INTEGER NOT NULL REFERENCES accounts(id),
+    amount INTEGER NOT NULL CHECK (amount > 0),
+    note TEXT NOT NULL DEFAULT '',
+    import_id TEXT,
+    CHECK (from_account != to_account)
+);
+CREATE INDEX ix_transfers_date ON transfers(date);
+
+-- Shared expenses: per-transaction override of who it was for (default: members' shares).
+CREATE TABLE splits (
+    transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+    weight INTEGER NOT NULL CHECK (weight >= 0),
+    PRIMARY KEY (transaction_id, member_id)
+);
+CREATE TABLE settlements (
+    id INTEGER PRIMARY KEY,
+    date TEXT NOT NULL,
+    from_member INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+    to_member INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+    amount INTEGER NOT NULL CHECK (amount > 0),
+    note TEXT NOT NULL DEFAULT '',
+    CHECK (from_member != to_member)
+);
+
+-- Categorisation rules, applied in `position` order to imported (and optionally new) postings.
+CREATE TABLE rules (
+    id INTEGER PRIMARY KEY,
+    position INTEGER NOT NULL DEFAULT 0,
+    field TEXT NOT NULL CHECK (field IN ('payee', 'note')),
+    op TEXT NOT NULL CHECK (op IN ('contains', 'equals', 'starts')),
+    pattern TEXT NOT NULL CHECK (pattern != ''),
+    category_id INTEGER REFERENCES categories(id) ON DELETE CASCADE,
+    set_payee TEXT
+);
+
+-- Bills/installments: `end_count` payments in total (NULL = until deleted); paid from an account.
+ALTER TABLE recurring ADD COLUMN end_count INTEGER CHECK (end_count IS NULL OR end_count > 0);
+ALTER TABLE recurring ADD COLUMN account_id INTEGER REFERENCES accounts(id);
+
+-- Receipts and documents, copied into the data folder's `attachments/`.
+CREATE TABLE attachments (
+    id INTEGER PRIMARY KEY,
+    transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    file_name TEXT NOT NULL,
+    stored_name TEXT NOT NULL UNIQUE,
+    added TEXT NOT NULL DEFAULT (date('now'))
+);
+
+-- Loans and mortgages: amortised monthly; rate changes (e.g. WIBOR/POLSTR resets) and overpayments.
+CREATE TABLE loans (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    principal INTEGER NOT NULL CHECK (principal > 0),
+    -- annual rate in basis points (7.25% = 725)
+    rate_bp INTEGER NOT NULL CHECK (rate_bp >= 0),
+    start_date TEXT NOT NULL,
+    months INTEGER NOT NULL CHECK (months > 0),
+    -- 'annuity' (equal installments) or 'decreasing' (equal capital parts)
+    kind TEXT NOT NULL DEFAULT 'annuity' CHECK (kind IN ('annuity', 'decreasing'))
+);
+CREATE TABLE loan_rates (
+    loan_id INTEGER NOT NULL REFERENCES loans(id) ON DELETE CASCADE,
+    from_date TEXT NOT NULL,
+    rate_bp INTEGER NOT NULL CHECK (rate_bp >= 0),
+    PRIMARY KEY (loan_id, from_date)
+);
+CREATE TABLE loan_overpayments (
+    id INTEGER PRIMARY KEY,
+    loan_id INTEGER NOT NULL REFERENCES loans(id) ON DELETE CASCADE,
+    date TEXT NOT NULL,
+    amount INTEGER NOT NULL CHECK (amount > 0),
+    -- 'shorten' the term or 'lower' the installment
+    effect TEXT NOT NULL DEFAULT 'shorten' CHECK (effect IN ('shorten', 'lower'))
+);
+
+-- Tax-advantaged wrappers on goals (IKE/IKZE/PPK limits) and Polish treasury bonds.
+ALTER TABLE goals ADD COLUMN wrapper TEXT CHECK (wrapper IS NULL OR wrapper IN ('ike', 'ikze', 'ppk'));
+CREATE TABLE bonds (
+    id INTEGER PRIMARY KEY,
+    goal_id INTEGER REFERENCES goals(id) ON DELETE SET NULL,
+    -- e.g. EDO1236, COI1230, ROD1238; the prefix sets the rules
+    series TEXT NOT NULL,
+    buy_date TEXT NOT NULL,
+    units INTEGER NOT NULL CHECK (units > 0),
+    first_rate_bp INTEGER NOT NULL CHECK (first_rate_bp >= 0),
+    margin_bp INTEGER NOT NULL CHECK (margin_bp >= 0)
+);
+-- Year-on-year CPI per month (GUS), in basis points, for inflation-indexed bonds.
+CREATE TABLE cpi (month TEXT PRIMARY KEY, yoy_bp INTEGER NOT NULL);
+"#,
 ];
+
+/// The account postings go to when none is given (seeded by migration v3).
+pub const DEFAULT_ACCOUNT: i64 = 1;
 
 /// `HBA_DATA_DIR` overrides the location (portable installs, testing without touching real data).
 pub fn data_dir() -> Result<PathBuf> {
