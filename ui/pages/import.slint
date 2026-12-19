@@ -1,0 +1,845 @@
+import { LineEdit, ComboBox, ScrollView } from "std-widgets.slint";
+import { Theme, I18n, T, H1, Muted, Icon, IconChip, Glass, Card, Btn, Pill, Segmented, PageHeader, RowShell } from "../common.slint";
+
+export struct ImportFile { name: string, path: string, detail: string }
+// status: 0 new, 1 duplicate, 2 possible duplicate, 3 transfer. cat: index into income-/expense-cats.
+export struct ImportRow { date: string, payee: string, description: string, amount: string, income: bool, selected: bool, status: int, note: string, cat: int, always: string }
+export struct ImportRule { id: int, field: string, op: string, pattern: string, category: string, rename: string }
+export struct ImportSample { cells: [string] }
+
+// Data and callbacks for the page, set from src/pages/import.rs.
+export global ImportData {
+    in-out property <int> tab;
+    in property <[ImportFile]> files;
+    in-out property <string> path;
+    in property <bool> loaded;
+    in property <string> file-name;
+    in property <string> format;
+    in property <string> error;
+    in property <[string]> presets;
+    in-out property <int> preset;
+    in property <[string]> accounts;
+    in-out property <int> account;
+
+    // Column mapper (index 0 = not used, i + 1 = column i).
+    in property <bool> show-mapper;
+    in property <[string]> columns;
+    in property <[string]> header;
+    in property <[ImportSample]> samples;
+    in-out property <int> map-date;
+    in-out property <int> map-amount;
+    in-out property <int> map-inflow;
+    in-out property <int> map-outflow;
+    in-out property <int> map-payee;
+    in-out property <int> map-desc1;
+    in-out property <int> map-desc2;
+    in-out property <int> map-desc3;
+    in-out property <int> map-bank;
+
+    in property <[ImportRow]> rows;
+    in property <string> summary;
+    in property <int> selected-count;
+    in property <string> import-label;
+    in property <[string]> income-cats;
+    in property <[string]> expense-cats;
+
+    in property <[ImportRule]> rules;
+    in property <[string]> fields;
+    in property <[string]> ops;
+    in property <[string]> rule-cats;
+    in-out property <int> rule-editing: -1;
+    in-out property <int> rule-field;
+    in-out property <int> rule-op;
+    in-out property <string> rule-pattern;
+    in-out property <int> rule-cat;
+    in-out property <string> rule-rename;
+
+    callback load(string);
+    callback clear();
+    callback preset-changed();
+    callback mapping-changed();
+    callback account-changed();
+    callback toggle(int);
+    callback set-category(int, int);
+    callback select-new();
+    callback select-none();
+    callback import();
+    callback transfer(int);
+    callback always(int);
+    callback rule-new();
+    callback rule-edit(int);
+    callback rule-save();
+    callback rule-delete();
+    callback rule-up(int);
+    callback rule-down(int);
+}
+
+component Tick inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: root.checked ? Theme.accent-gradient : ck.has-hover ? Theme.line : transparent;
+    border-width: root.checked ? 0px : 1.5px;
+    border-color: Theme.muted;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        root.toggled();
+    }
+    ck := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.toggled();
+        }
+    }
+    if root.checked: Icon {
+        source: @image-url("../icons/check.svg");
+        tint: Colors.white;
+        width: 14px;
+        height: 14px;
+    }
+}
+
+// Underlined-on-hover text action inside a row.
+component Link inherits Text {
+    callback clicked;
+    font-size: 12px;
+    font-weight: 600;
+    color: Theme.accent;
+    overflow: elide;
+    accessible-role: button;
+    accessible-label: self.text;
+    accessible-action-default => {
+        root.clicked();
+    }
+    lt := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+    opacity: lt.has-hover ? 0.75 : 1;
+}
+
+component MapField inherits VerticalLayout {
+    in property <string> label;
+    in-out property <int> current;
+    callback changed;
+    spacing: 4px;
+    horizontal-stretch: 1;
+    Muted {
+        text: root.label;
+        font-size: 12px;
+        wrap: no-wrap;
+    }
+    ComboBox {
+        min-width: 90px;
+        min-height: 40px;
+        model: ImportData.columns;
+        current-index <=> root.current;
+        selected => {
+            root.changed();
+        }
+    }
+}
+
+component FileRow inherits RowShell {
+    in property <ImportFile> file;
+    label: root.file.name;
+    min-height: 52px;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 10px;
+                background: Theme.accent.with-alpha(0.16);
+                Icon {
+                    source: @image-url("../icons/receipt.svg");
+                    tint: Theme.accent;
+                    width: 16px;
+                    height: 16px;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            T {
+                text: root.file.name;
+                font-weight: 600;
+                font-size: 13px;
+                overflow: elide;
+            }
+            Muted {
+                text: root.file.detail;
+                font-size: 12px;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                source: @image-url("../icons/chevron-right.svg");
+                tint: Theme.muted;
+                width: 15px;
+                height: 15px;
+            }
+        }
+    }
+}
+
+component PreviewRowView inherits Rectangle {
+    in property <ImportRow> item;
+    in property <int> index;
+    property <color> tone: root.item.status == 1 ? Theme.muted : root.item.status == 2 ? (Theme.dark ? Theme.yellow : #b45309) : root.item.status == 3 ? (Theme.dark ? #60a5fa : #2563eb) : Theme.green;
+    min-height: 64px;
+    border-radius: 14px;
+    background: hover.has-hover ? Theme.line : root.item.selected ? Theme.accent.with-alpha(0.06) : transparent;
+    hover := TouchArea { }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 12px;
+        opacity: root.item.status == 1 ? 0.55 : 1;
+        VerticalLayout {
+            alignment: center;
+            Tick {
+                checked: root.item.selected;
+                enabled: root.item.amount != "";
+                accessible-label: root.item.payee;
+                toggled => {
+                    ImportData.toggle(root.index);
+                }
+            }
+        }
+        T {
+            width: 52px;
+            text: root.item.date;
+            color: Theme.muted;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            T {
+                text: root.item.payee;
+                font-weight: 600;
+                font-size: 13px;
+                overflow: elide;
+            }
+            if root.item.description != "" && root.item.description != root.item.payee: Muted {
+                text: root.item.description;
+                font-size: 12px;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+            if root.item.note != "" || root.item.always != "" || root.item.status == 3: HorizontalLayout {
+                alignment: start;
+                spacing: 10px;
+                if root.item.note != "": T {
+                    text: root.item.note;
+                    color: root.tone;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+                if root.item.status == 3: Link {
+                    text: I18n.t("Record as transfer");
+                    clicked => {
+                        ImportData.transfer(root.index);
+                    }
+                }
+                if root.item.status != 3 && root.item.always != "": Link {
+                    text: root.item.always;
+                    color: Theme.muted;
+                    clicked => {
+                        ImportData.always(root.index);
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            ComboBox {
+                width: 190px;
+                min-height: 40px;
+                model: root.item.income ? ImportData.income-cats : ImportData.expense-cats;
+                current-index: root.item.cat;
+                enabled: root.item.status != 1;
+                selected => {
+                    ImportData.set-category(root.index, self.current-index);
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 6px;
+            width: 136px;
+            T {
+                text: root.item.amount;
+                horizontal-alignment: right;
+                font-weight: 700;
+                font-size: 14px;
+                color: root.item.income ? Theme.green : Theme.red;
+            }
+            HorizontalLayout {
+                alignment: end;
+                Pill {
+                    height: 22px;
+                    tone: root.tone;
+                    text: root.item.status == 1 ? I18n.t("Duplicate") : root.item.status == 2 ? I18n.t("Possible duplicate") : root.item.status == 3 ? I18n.t("Transfer") : I18n.t("New");
+                }
+            }
+        }
+    }
+}
+
+component RuleRowView inherits RowShell {
+    in property <ImportRule> rule;
+    in property <bool> first;
+    in property <bool> last;
+    label: root.rule.pattern;
+    min-height: 56px;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            IconChip {
+                icon: @image-url("../icons/sparkles.svg");
+                width: 36px;
+                height: 36px;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            T {
+                text: root.rule.field + " " + root.rule.op + " “" + root.rule.pattern + "”";
+                font-weight: 600;
+                font-size: 13px;
+                overflow: elide;
+            }
+            Muted {
+                text: (root.rule.category != "" ? "→ " + root.rule.category : "") + (root.rule.category != "" && root.rule.rename != "" ? " · " : "") + (root.rule.rename != "" ? I18n.t("rename to") + " " + root.rule.rename : "");
+                font-size: 12px;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                has-icon: true;
+                icon: @image-url("../icons/arrow-up.svg");
+                height: 32px;
+                min-width: 32px;
+                enabled: !root.first;
+                accessible-label: I18n.t("Move up");
+                clicked => {
+                    ImportData.rule-up(root.rule.id);
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                has-icon: true;
+                icon: @image-url("../icons/arrow-down.svg");
+                height: 32px;
+                min-width: 32px;
+                enabled: !root.last;
+                accessible-label: I18n.t("Move down");
+                clicked => {
+                    ImportData.rule-down(root.rule.id);
+                }
+            }
+        }
+    }
+}
+
+component EmptyState inherits VerticalLayout {
+    padding: 24px;
+    spacing: 16px;
+    HorizontalLayout {
+        spacing: 16px;
+        VerticalLayout {
+            alignment: start;
+            IconChip {
+                icon: @image-url("../icons/download.svg");
+                width: 56px;
+                height: 56px;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            T {
+                text: I18n.t("Import a bank statement");
+                font-size: 18px;
+                font-weight: 700;
+            }
+            Muted {
+                text: I18n.t("Download the statement from your bank's website (mBank, ING, PKO BP or Santander CSV, MT940, CAMT.053 or OFX) and pick it below, or paste its path above. Re-importing is safe: transactions already in HbA are recognised and skipped.");
+            }
+        }
+    }
+    Rectangle {
+        height: 1px;
+        background: Theme.line;
+    }
+    Muted {
+        text: I18n.t("Recent statement files");
+        font-weight: 700;
+    }
+    if ImportData.files.length == 0: Muted {
+        text: I18n.t("No statement files in Downloads from the last 30 days.");
+    }
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: start;
+            spacing: 2px;
+            for f in ImportData.files: FileRow {
+                file: f;
+                activated => {
+                    ImportData.path = f.path;
+                    ImportData.load(f.path);
+                }
+            }
+        }
+    }
+}
+
+component PreviewTab inherits VerticalLayout {
+    spacing: 16px;
+    // Source bar: file path, layout preset and target account.
+    Glass {
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 10px;
+            LineEdit {
+                horizontal-stretch: 1;
+                text <=> ImportData.path;
+                placeholder-text: I18n.t("Path to a statement file");
+                accepted => {
+                    ImportData.load(ImportData.path);
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Btn {
+                    text: I18n.t("Load");
+                    has-icon: true;
+                    icon: @image-url("../icons/folder.svg");
+                    clicked => {
+                        ImportData.load(ImportData.path);
+                    }
+                }
+            }
+            if ImportData.loaded: VerticalLayout {
+                alignment: center;
+                Btn {
+                    has-icon: true;
+                    icon: @image-url("../icons/x.svg");
+                    accessible-label: I18n.t("Close file");
+                    clicked => {
+                        ImportData.clear();
+                    }
+                }
+            }
+            ComboBox {
+                width: 150px;
+                min-height: 44px;
+                model: ImportData.presets;
+                current-index <=> ImportData.preset;
+                enabled: ImportData.loaded;
+                selected => {
+                    ImportData.preset-changed();
+                }
+            }
+            ComboBox {
+                width: 190px;
+                min-height: 44px;
+                model: ImportData.accounts;
+                current-index <=> ImportData.account;
+                selected => {
+                    ImportData.account-changed();
+                }
+            }
+        }
+    }
+    if !ImportData.loaded: Glass {
+        vertical-stretch: 1;
+        EmptyState { }
+    }
+    if ImportData.loaded && ImportData.show-mapper: Card {
+        vertical-stretch: 0;
+        title: I18n.t("Column mapping");
+        subtitle: I18n.t("This CSV layout is not recognised. Tell HbA which column holds what.");
+        HorizontalLayout {
+            spacing: 10px;
+            MapField {
+                label: I18n.t("Date");
+                current <=> ImportData.map-date;
+                changed => {
+                    ImportData.mapping-changed();
+                }
+            }
+            MapField {
+                label: I18n.t("Amount");
+                current <=> ImportData.map-amount;
+                changed => {
+                    ImportData.mapping-changed();
+                }
+            }
+            MapField {
+                label: I18n.t("or inflow");
+                current <=> ImportData.map-inflow;
+                changed => {
+                    ImportData.mapping-changed();
+                }
+            }
+            MapField {
+                label: I18n.t("and outflow");
+                current <=> ImportData.map-outflow;
+                changed => {
+                    ImportData.mapping-changed();
+                }
+            }
+            MapField {
+                label: I18n.t("Bank id");
+                current <=> ImportData.map-bank;
+                changed => {
+                    ImportData.mapping-changed();
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            MapField {
+                label: I18n.t("Payee");
+                current <=> ImportData.map-payee;
+                changed => {
+                    ImportData.mapping-changed();
+                }
+            }
+            MapField {
+                label: I18n.t("Description");
+                current <=> ImportData.map-desc1;
+                changed => {
+                    ImportData.mapping-changed();
+                }
+            }
+            MapField {
+                label: I18n.t("Description 2");
+                current <=> ImportData.map-desc2;
+                changed => {
+                    ImportData.mapping-changed();
+                }
+            }
+            MapField {
+                label: I18n.t("Description 3");
+                current <=> ImportData.map-desc3;
+                changed => {
+                    ImportData.mapping-changed();
+                }
+            }
+        }
+        ScrollView {
+            height: min(ImportData.samples.length + 1, 4) * 26px + 12px;
+            content-width: max(self.visible-width, ImportData.header.length * 130px);
+            VerticalLayout {
+                alignment: start;
+                HorizontalLayout {
+                    alignment: start;
+                    for h in ImportData.header: T {
+                        width: 130px;
+                        height: 26px;
+                        text: h;
+                        font-size: 12px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                }
+                for s in ImportData.samples: HorizontalLayout {
+                    alignment: start;
+                    for c in s.cells: T {
+                        width: 130px;
+                        height: 26px;
+                        text: c;
+                        font-size: 12px;
+                        color: Theme.muted;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+    if ImportData.loaded: Glass {
+        vertical-stretch: 1;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Pill {
+                        text: ImportData.format;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    T {
+                        text: ImportData.file-name;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Muted {
+                        text: ImportData.summary;
+                        font-size: 12px;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Btn {
+                        text: I18n.t("Select all new");
+                        clicked => {
+                            ImportData.select-new();
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Btn {
+                        text: I18n.t("Select none");
+                        clicked => {
+                            ImportData.select-none();
+                        }
+                    }
+                }
+            }
+            if ImportData.error != "": HorizontalLayout {
+                spacing: 8px;
+                Icon {
+                    source: @image-url("../icons/x.svg");
+                    tint: Theme.red;
+                    width: 16px;
+                }
+                T {
+                    text: ImportData.error;
+                    color: Theme.red;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: Theme.line;
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    padding-right: 14px;
+                    spacing: 2px;
+                    for r[i] in ImportData.rows: PreviewRowView {
+                        item: r;
+                        index: i;
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Muted {
+                    horizontal-stretch: 1;
+                    text: I18n.t("Uncategorised rows go to Other income / Other expenses.");
+                    font-size: 12px;
+                }
+                Btn {
+                    text: ImportData.import-label;
+                    primary: true;
+                    has-icon: true;
+                    icon: @image-url("../icons/download.svg");
+                    enabled: ImportData.selected-count > 0;
+                    clicked => {
+                        ImportData.import();
+                    }
+                }
+            }
+        }
+    }
+}
+
+component RulesTab inherits HorizontalLayout {
+    spacing: 16px;
+    Glass {
+        horizontal-stretch: 1;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+            Muted {
+                text: I18n.t("Rules run top to bottom when you import; the first match sets the category, the first rename sets the payee.");
+            }
+            if ImportData.rules.length == 0: VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                spacing: 10px;
+                HorizontalLayout {
+                    alignment: center;
+                    IconChip {
+                        icon: @image-url("../icons/sparkles.svg");
+                        width: 56px;
+                        height: 56px;
+                    }
+                }
+                T {
+                    text: I18n.t("No rules yet.");
+                    horizontal-alignment: center;
+                    font-weight: 600;
+                }
+                Muted {
+                    text: I18n.t("Add one on the right, or use “Always categorise” in the preview.");
+                    horizontal-alignment: center;
+                }
+            }
+            if ImportData.rules.length > 0: ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 2px;
+                    for r[i] in ImportData.rules: RuleRowView {
+                        rule: r;
+                        first: i == 0;
+                        last: i == ImportData.rules.length - 1;
+                        selected: r.id == ImportData.rule-editing;
+                        activated => {
+                            ImportData.rule-edit(r.id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Card {
+        width: 360px;
+        title: ImportData.rule-editing >= 0 ? I18n.t("Edit rule") : I18n.t("New rule");
+        subtitle: I18n.t("Matching ignores case and Polish diacritics.");
+        Muted { text: I18n.t("When"); }
+        HorizontalLayout {
+            spacing: 8px;
+            ComboBox {
+                width: 156px;
+                min-height: 44px;
+                model: ImportData.fields;
+                current-index <=> ImportData.rule-field;
+            }
+            ComboBox {
+                width: 156px;
+                min-height: 44px;
+                model: ImportData.ops;
+                current-index <=> ImportData.rule-op;
+            }
+        }
+        LineEdit {
+            text <=> ImportData.rule-pattern;
+            placeholder-text: I18n.t("e.g. biedronka");
+        }
+        Muted { text: I18n.t("Set category"); }
+        ComboBox {
+            min-height: 44px;
+            model: ImportData.rule-cats;
+            current-index <=> ImportData.rule-cat;
+        }
+        Muted { text: I18n.t("Rename payee to (optional)"); }
+        LineEdit {
+            text <=> ImportData.rule-rename;
+            placeholder-text: I18n.t("e.g. Biedronka");
+            accepted => {
+                ImportData.rule-save();
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            padding-top: 6px;
+            Btn {
+                horizontal-stretch: 1;
+                text: ImportData.rule-editing >= 0 ? I18n.t("Save changes") : I18n.t("Add rule");
+                primary: true;
+                has-icon: true;
+                icon: ImportData.rule-editing >= 0 ? @image-url("../icons/save.svg") : @image-url("../icons/plus.svg");
+                clicked => {
+                    ImportData.rule-save();
+                }
+            }
+            if ImportData.rule-editing >= 0: Btn {
+                danger: true;
+                has-icon: true;
+                icon: @image-url("../icons/trash.svg");
+                accessible-label: I18n.t("Delete rule");
+                clicked => {
+                    ImportData.rule-delete();
+                }
+            }
+        }
+    }
+}
+
+export component ImportPage inherits VerticalLayout {
+    padding: 12px;
+    spacing: 16px;
+    PageHeader {
+        title: I18n.t("Import");
+        subtitle: I18n.t("Bank statements in, categorised postings out");
+        VerticalLayout {
+            alignment: center;
+            Segmented {
+                width: 240px;
+                items: [I18n.t("Preview"), I18n.t("Rules")];
+                current <=> ImportData.tab;
+            }
+        }
+        if ImportData.tab == 1: VerticalLayout {
+            alignment: center;
+            Btn {
+                text: I18n.t("New rule");
+                primary: true;
+                has-icon: true;
+                icon: @image-url("../icons/plus.svg");
+                clicked => {
+                    ImportData.rule-new();
+                }
+            }
+        }
+    }
+    if ImportData.tab == 0: PreviewTab {
+        vertical-stretch: 1;
+    }
+    if ImportData.tab == 1: RulesTab {
+        vertical-stretch: 1;
+    }
+}

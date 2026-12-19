@@ -10,6 +10,16 @@ A modular desktop app for your home budget, built like an "SAP for the household
 | Bills & subscriptions | Contracts | Rent, utilities, phone, streaming… posted to the ledger automatically when due. Shows monthly and yearly fixed costs, in 4 days due labels, and editable schedules |
 | Benchmarks | BI | Your spending structure compared with typical households in Poland (GUS 2024), the US (BLS 2025) or the EU (Eurostat 2025) |
 | Reports | Reporting | Standard reports plus custom ones (date range, income/expense, categories, grouped by day, week, month or category). Save them, export to CSV |
+| Goals & investments | PS | Savings targets of any kind (wedding, stocks, a new GPU…) with progress, monthly need and optional market value; IKE/IKZE/PPK tax wrappers with yearly limit warnings |
+| Categories | MD | Your own categories and one level of subcategories ("Food › Groceries"), each with its own budget |
+| Accounts | FI-BL | Bank, savings, card, cash and foreign-currency accounts, transfers between them, net worth and its 12-month history. Postings carry an account, payee, attachments and an optional PIT deduction tag |
+| Import | LSMW | Bank statements in: mBank, ING, PKO BP, Santander, Revolut CSV, any CSV via a column mapper, MT940, CAMT.053, OFX/QFX. Duplicates are skipped (re-importing is safe), near-matches and own-account transfers are flagged, and rules categorise and rename payees |
+| Household | SHARE | Shared budget: members with share weights, who paid and for whom, custom splits, who owes whom, a settle-up plan and payments; the Budget page shows each person's share |
+| Cash-flow forecast | CM | Projected balance for 30/60/90 days from bills, installments (raty, BNPL) and income, a low-balance warning and a bills calendar |
+| Loans & mortgages | CML | Annuity or decreasing schedules with rate changes (WIBOR/POLSTR resets) and overpayments (shorter term or lower installment), plus an overpayment calculator |
+| Taxes | FI-TX | PIT deductions per year with limits (internet, thermo-modernisation, donations…), document retention date, child relief, IKE/IKZE/PPK progress, and Polish treasury bonds (COI, EDO, ROS, ROD…) valued with CPI, fees and Belka tax |
+
+Foreign-currency postings are converted to the app's currency at the NBP mid rate of their date (cached, downloaded with the system `curl`), and keep their original amount.
 
 You can turn modules on and off and reorder them in **Settings → Modules**. A module you turn off keeps its data.
 
@@ -33,9 +43,9 @@ Add this to the assistant's MCP config (**Settings → AI assistants** shows it 
 | OpenAI Codex CLI | `~/.codex/config.toml`: `[mcp_servers.hba]` with `command` and `args = ["mcp"]` |
 | ChatGPT (web) | Supports only remote HTTPS MCP servers, so it can't start a local program |
 
-Tools: `get_overview`, `list_categories`, `list_transactions`, `add_transactions` (a batch is saved all-or-nothing, which suits bank statements and receipts), `delete_transaction`, `list_recurring`, `add_recurring`, `delete_recurring`, `get_budget`, `set_budget`, `run_report`, `compare_benchmarks`.
+Tools: `get_overview`, `list_categories`, `list_transactions`, `add_transactions` (a batch is saved all-or-nothing, which suits bank statements and receipts; optional account, payee, `import_id` for deduplication, paid by, shared, tax tag, foreign currency), `delete_transaction`, `list_recurring`, `add_recurring`, `delete_recurring`, `get_budget`, `set_budget`, `run_report`, `compare_benchmarks`, `list_accounts`, `net_worth`, `add_transfer`, `import_statement` (dry run by default), `list_rules`, `add_rule`, `household_balances`, `add_member`, `forecast`, `list_loans`, `loan_schedule`, `tax_summary`, `list_bonds`, `list_goals`, `add_goal`, `contribute_to_goal`, `screenshot`.
 
-The assistant can add and delete entries, so review what it proposes. Your client's tool-approval prompts apply.
+The assistant can add and delete entries, so review what it proposes. Your client's tool-approval prompts apply. Deletes need `"confirm": true` (without it the tool only shows what would go), and `hba mcp --read-only` hides and refuses every write.
 
 ## Your data
 
@@ -65,7 +75,8 @@ The real backdrop blur needs Slint's Skia renderer (the default cargo feature `g
 
 ```sh
 hba screenshot --sample --page ledger --open date-picker --theme light --lang pl --out ledger.png
-# options: --page dashboard|ledger|budget|recurring|benchmarks|reports|settings  --theme dark|light
+# options: --page dashboard|ledger|budget|recurring|benchmarks|reports|goals|categories|accounts|
+#                 import|household|forecast|loans|taxes|settings  --theme dark|light
 #          --lang en|pl|de|es|fr|uk  --glass on|off  --strength 0-100  --size 1320x860  --scale 2
 ```
 
@@ -82,16 +93,16 @@ HbA keeps external crates to what can't reasonably be written in-house:
 - **Slint**: the UI toolkit.
 - **rusqlite**: bundled SQLite.
 - **serde / serde_json**: JSON for MCP, settings and catalogs.
-- **anyhow**: error handling.
-- **png, base64, sys-locale**: Slint already pulls these in, so dropping our own use wouldn't remove them.
 
 The rest is in-house:
 
+- Error handling (`err.rs`), PNG and base64 (`codec.rs`), the system locale (`i18n.rs`).
 - Calendar math and the local date (`dates.rs`).
 - The user data folders (`db.rs`).
-- CSV export (`reports.rs`).
-- The updater: system `curl`/`tar` plus our own SHA-256 (`update.rs`). This avoids a TLS stack and C crypto build.
+- CSV export (`reports.rs`) and bank statement parsing: CSV, Windows-1250, MT940, CAMT.053/OFX XML (`statement/`).
+- The updater and NBP exchange rates: system `curl`/`tar` plus our own SHA-256 (`update.rs`, `currency.rs`). This avoids a TLS stack and C crypto build.
 - Embedded data as JSON instead of TOML.
+
 ## Development
 
 ```sh
@@ -106,17 +117,19 @@ On Linux, Slint needs: `libfontconfig1-dev libxkbcommon-dev libxcb-shape0-dev li
 Layout: `core/` (crate `hba-core`, imported as `hba`) holds the core with no UI code (one file per module, plus `db.rs` migrations and `money.rs`, which stores amounts as integer minor units). `src/main.rs` connects the core to the UI. `ui/app.slint` contains every page; it is compiled in its own crate (`ui/`, `hba-ui`), so its large generated code is rebuilt only when the UI changes. For UI work run `cargo run --features live-preview`: the app reloads `ui/*.slint` on save, with no recompile. `core/assets/benchmarks.json` holds the statistics, with their sources.
 
 To add a module:
-1. Write `src/<module>.rs`.
-2. Add it to `modules::REGISTRY`.
-3. Add a page in `ui/app.slint` under `if root.page == "<id>"`.
-4. Wire its callbacks in `main.rs`.
+1. Write its logic in `core/src/<module>.rs` (with tests) and add it to `modules::REGISTRY`.
+2. Add its page in `ui/pages/<id>.slint` with an `export global <X>Data` for data and callbacks; import, re-export and show it in `ui/app.slint`, and give it a nav icon.
+3. Wire it in `src/pages/<id>.rs` (`wire` and `refresh`, using the `on!` macro) and list it in `src/pages/mod.rs`.
+4. Add sample data in `demo.rs`, its id to `screenshot::PAGES`, and its strings to the catalogs.
+
+Shared components (cards, buttons, inputs, calendar, theme) are in `ui/common.slint`.
 
 Schema changes go at the end of `db::MIGRATIONS`. Never edit a migration that has already shipped.
 
 ## Release process
 
-- `main` is protected (see `.github/rulesets/main.json`). Every change goes through a pull request, the `ci-ok` check (fmt, clippy and tests on all three OSes) must pass, history stays linear, and force-pushes and deletion are blocked.
-- To ship, bump `version` in `Cargo.toml` in your PR. After the merge, `release.yml` builds Windows x64, Linux x64, macOS x64 and macOS arm64, then publishes the `vX.Y.Z` GitHub Release with `SHA256SUMS`. Installed apps then offer the update.
+- `main` is protected (see `.github/rulesets/main.json`). Every change goes through a pull request, the `ci-ok` check (core fmt/clippy/tests on all three OSes, app lint on Linux) must pass, history stays linear, and force-pushes and deletion are blocked.
+- Every merge that changes the app (`src/`, `core/`, `ui/`, `Cargo.*`) ships the next patch version automatically; bump `version` under `[workspace.package]` in `Cargo.toml` for a minor or major release. After the merge, `release.yml` builds Windows x64, Linux x64, macOS x64 and macOS arm64, then publishes the `vX.Y.Z` GitHub Release with `SHA256SUMS`. Installed apps then offer the update.
 
 To apply the ruleset (once, as repo admin):
 

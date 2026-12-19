@@ -17,6 +17,104 @@ pub struct Entry {
     pub note: String,
     /// Running balance after this entry.
     pub balance: i64,
+    pub account_id: i64,
+    pub payee: String,
+    pub paid_by: Option<i64>,
+    pub shared: bool,
+    pub tax_tag: Option<String>,
+    /// Original amount and currency of a foreign-currency posting (`amount` is converted).
+    pub orig: Option<(i64, String)>,
+}
+
+/// Every field of a posting, for adding or updating one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Posting {
+    pub date: Date,
+    pub amount: i64,
+    pub category_id: i64,
+    pub note: String,
+    pub account_id: i64,
+    pub payee: String,
+    /// Bank or synthetic transaction id: a second posting with the same id on the same account
+    /// is refused (see `add_posting`), which is what makes re-importing a statement safe.
+    pub import_id: Option<String>,
+    pub paid_by: Option<i64>,
+    pub shared: bool,
+    pub tax_tag: Option<String>,
+    /// Original amount and currency when entered in a foreign currency; `amount` is then the
+    /// converted value (see `currency::to_base`).
+    pub orig: Option<(i64, String)>,
+}
+
+impl Posting {
+    pub fn new(date: Date, amount: i64, category_id: i64, note: &str) -> Self {
+        Posting {
+            date,
+            amount,
+            category_id,
+            note: note.to_string(),
+            account_id: crate::db::DEFAULT_ACCOUNT,
+            payee: String::new(),
+            import_id: None,
+            paid_by: None,
+            shared: false,
+            tax_tag: None,
+            orig: None,
+        }
+    }
+}
+
+/// Adds a posting; `Ok(None)` if its `import_id` is already on that account (a duplicate).
+pub fn add_posting(conn: &Connection, p: &Posting) -> Result<Option<i64>> {
+    ensure!(p.amount > 0, tr("Amount must be greater than zero."));
+    let n = conn.execute(
+        "INSERT OR IGNORE INTO transactions
+             (date, amount, category_id, note, account_id, payee, import_id, paid_by, shared, tax_tag,
+              orig_amount, orig_currency)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            crate::dates::fmt(p.date),
+            p.amount,
+            p.category_id,
+            p.note.trim(),
+            p.account_id,
+            p.payee.trim(),
+            p.import_id,
+            p.paid_by,
+            p.shared,
+            p.tax_tag,
+            p.orig.as_ref().map(|o| o.0),
+            p.orig.as_ref().map(|o| o.1.as_str())
+        ],
+    )?;
+    Ok((n == 1).then(|| conn.last_insert_rowid()))
+}
+
+/// Replaces every field of posting `id` except its import id.
+pub fn update_posting(conn: &Connection, id: i64, p: &Posting) -> Result<()> {
+    ensure!(p.amount > 0, tr("Amount must be greater than zero."));
+    let changed = conn.execute(
+        "UPDATE transactions SET date = ?1, amount = ?2, category_id = ?3, note = ?4, account_id = ?5,
+             payee = ?6, paid_by = ?7, shared = ?8, tax_tag = ?9, orig_amount = ?10,
+             orig_currency = ?11
+         WHERE id = ?12",
+        params![
+            crate::dates::fmt(p.date),
+            p.amount,
+            p.category_id,
+            p.note.trim(),
+            p.account_id,
+            p.payee.trim(),
+            p.paid_by,
+            p.shared,
+            p.tax_tag,
+            p.orig.as_ref().map(|o| o.0),
+            p.orig.as_ref().map(|o| o.1.as_str()),
+            id
+        ],
+    )?;
+    ensure!(changed == 1, tr("This posting no longer exists."));
+    Ok(())
 }
 
 pub fn add(
@@ -26,12 +124,10 @@ pub fn add(
     category_id: i64,
     note: &str,
 ) -> Result<i64> {
-    ensure!(amount > 0, tr("Amount must be greater than zero."));
-    conn.execute(
-        "INSERT INTO transactions (date, amount, category_id, note) VALUES (?1, ?2, ?3, ?4)",
-        params![crate::dates::fmt(date), amount, category_id, note.trim()],
-    )?;
-    Ok(conn.last_insert_rowid())
+    Ok(
+        add_posting(conn, &Posting::new(date, amount, category_id, note))?
+            .expect("a posting without import id is never a duplicate"),
+    )
 }
 
 pub fn update(
@@ -69,7 +165,9 @@ pub fn list(conn: &Connection, from: Date, to: Date) -> Result<Vec<Entry>> {
         "SELECT * FROM (
              SELECT t.id, t.date, t.amount, c.id, {}, c.grp, c.kind = 'income', t.note,
                     SUM(CASE WHEN c.kind = 'income' THEN t.amount ELSE -t.amount END)
-                        OVER (ORDER BY t.date, t.id) AS balance
+                        OVER (ORDER BY t.date, t.id) AS balance,
+                    COALESCE(t.account_id, 1), t.payee, t.paid_by, t.shared, t.tax_tag,
+                    t.orig_amount, t.orig_currency
              FROM transactions t JOIN categories c ON c.id = t.category_id
                   LEFT JOIN categories p ON p.id = c.parent_id
          ) WHERE date BETWEEN ?1 AND ?2 ORDER BY date DESC, id DESC",
@@ -88,6 +186,18 @@ pub fn list(conn: &Connection, from: Date, to: Date) -> Result<Vec<Entry>> {
                 income: r.get(6)?,
                 note: r.get(7)?,
                 balance: r.get(8)?,
+                account_id: r.get(9)?,
+                payee: r.get(10)?,
+                paid_by: r.get(11)?,
+                shared: r.get(12)?,
+                tax_tag: r.get(13)?,
+                orig: match (
+                    r.get::<_, Option<i64>>(14)?,
+                    r.get::<_, Option<String>>(15)?,
+                ) {
+                    (Some(a), Some(c)) => Some((a, c)),
+                    _ => None,
+                },
             })
         },
     )?;
@@ -109,6 +219,38 @@ pub fn totals(conn: &Connection, from: Date, to: Date) -> Result<(i64, i64)> {
 mod tests {
     use super::*;
     use crate::dates::ymd;
+
+    #[test]
+    fn import_id_is_unique_per_account() {
+        let conn = crate::db::open_in_memory().unwrap();
+        let food = crate::db::categories(&conn)
+            .unwrap()
+            .iter()
+            .find(|c| c.group == "food")
+            .unwrap()
+            .id;
+        let mut p = Posting::new(ymd(2026, 3, 5), 12_50, food, "");
+        p.payee = "Biedronka".into();
+        p.import_id = Some("mbank:123".into());
+        assert!(add_posting(&conn, &p).unwrap().is_some());
+        assert_eq!(
+            add_posting(&conn, &p).unwrap(),
+            None,
+            "same statement imported twice"
+        );
+        conn.execute(
+            "INSERT INTO accounts (id, name, kind) VALUES (2, 'Card', 'credit')",
+            [],
+        )
+        .unwrap();
+        p.account_id = 2;
+        assert!(
+            add_posting(&conn, &p).unwrap().is_some(),
+            "same id on another account is fine"
+        );
+        let e = &list(&conn, ymd(2026, 3, 1), ymd(2026, 3, 31)).unwrap()[0];
+        assert_eq!((e.account_id, e.payee.as_str()), (2, "Biedronka"));
+    }
 
     #[test]
     fn add_update_delete() {

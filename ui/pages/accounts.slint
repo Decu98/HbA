@@ -1,0 +1,443 @@
+import { LineEdit, ComboBox, ScrollView } from "std-widgets.slint";
+import { Theme, I18n, T, Muted, Card, Btn, Kpi, IconChip, Icon, Glass, Pill, RowShell, DateField, PageHeader, SettingRow, Toggle } from "../common.slint";
+
+export struct AccountRow { id: int, name: string, kind: string, detail: string, balance: string, converted: string, negative: bool, closed: bool }
+export struct NetWorthBar { label: string, value: float, negative: bool }
+export struct TransferRow { id: int, date: string, route: string, amount: string, note: string }
+
+// Data and callbacks for the page, set from src/pages/accounts.rs.
+export global AccountsData {
+    in property <string> net-worth;
+    in property <string> assets;
+    in property <string> liabilities;
+    in property <string> unconverted; // non-empty: some foreign accounts had no exchange rate
+    in property <[NetWorthBar]> history;
+    in property <[AccountRow]> rows;
+    in property <[string]> kind-names;
+    in property <[string]> currency-names;
+    in property <[string]> owner-names; // "Shared" first, then household members
+    in property <[string]> open-names; // open accounts, for transfers
+    in property <[TransferRow]> transfers;
+
+    in-out property <int> selected: -1;
+    in-out property <string> form-name;
+    in-out property <int> form-kind;
+    in-out property <string> form-opening;
+    in-out property <int> form-currency;
+    in-out property <int> form-owner;
+    in property <bool> form-closed;
+
+    in-out property <int> tr-from;
+    in-out property <int> tr-to;
+    in-out property <string> tr-amount;
+    in-out property <int> tr-y;
+    in-out property <int> tr-m;
+    in-out property <int> tr-d;
+    in-out property <string> tr-note;
+
+    pure callback date-label(int, int, int, int) -> string;
+    callback select(int);
+    callback new();
+    callback save();
+    callback toggle-closed();
+    callback delete();
+    callback transfer();
+    callback delete-transfer(int);
+}
+
+export global AccountGlyph {
+    public pure function icon(kind: string) -> image {
+        if kind == "checking" {
+            return @image-url("../icons/bank.svg");
+        }
+        if kind == "savings" {
+            return @image-url("../icons/cat-savings.svg");
+        }
+        if kind == "cash" {
+            return @image-url("../icons/wallet.svg");
+        }
+        if kind == "credit" {
+            return @image-url("../icons/receipt.svg");
+        }
+        if kind == "investment" {
+            return @image-url("../icons/trend.svg");
+        }
+        return @image-url("../icons/grid.svg");
+    }
+    public pure function tone(kind: string) -> color {
+        if kind == "savings" {
+            return Theme.green;
+        }
+        if kind == "cash" {
+            return Theme.teal;
+        }
+        if kind == "credit" {
+            return Theme.orange;
+        }
+        if kind == "investment" {
+            return Theme.pink;
+        }
+        if kind == "other" {
+            return Theme.yellow;
+        }
+        return Theme.accent;
+    }
+}
+
+component AccountRowView inherits RowShell {
+    in property <AccountRow> account;
+    label: root.account.name + ", " + root.account.balance;
+    opacity: root.account.closed ? 0.5 : 1;
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            IconChip {
+                icon: AccountGlyph.icon(root.account.kind);
+                tone: AccountGlyph.tone(root.account.kind);
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                T {
+                    text: root.account.name;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                if root.account.closed: Pill {
+                    text: I18n.t("Closed");
+                    tone: Theme.muted;
+                    height: 20px;
+                }
+            }
+            Muted {
+                text: root.account.detail;
+                font-size: 12px;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            T {
+                text: root.account.balance;
+                horizontal-alignment: right;
+                font-size: 15px;
+                font-weight: 700;
+                color: root.account.negative ? Theme.red : Theme.text;
+            }
+            if root.account.converted != "": Muted {
+                text: root.account.converted;
+                horizontal-alignment: right;
+                font-size: 11px;
+            }
+        }
+    }
+}
+
+// One column per month; red when the net worth was below zero.
+component NetWorthChart inherits HorizontalLayout {
+    in property <[NetWorthBar]> bars;
+    height: 110px;
+    spacing: 6px;
+    for b in root.bars: VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 6px;
+        Rectangle {
+            vertical-stretch: 1;
+            Rectangle {
+                width: Math.min(parent.width, 22px);
+                x: (parent.width - self.width) / 2;
+                height: Math.max(2px, parent.height * b.value);
+                y: parent.height - self.height;
+                border-radius: 6px;
+                background: b.negative ? @linear-gradient(180deg, Theme.red 0%, Theme.red.with-alpha(0.35) 100%) : @linear-gradient(180deg, Theme.accent 0%, Theme.accent.with-alpha(0.35) 100%);
+                animate height { duration: 400ms; easing: ease-out; }
+            }
+        }
+        T {
+            text: b.label;
+            horizontal-alignment: center;
+            font-size: 11px;
+            color: Theme.muted;
+        }
+    }
+}
+
+component TransferRowView inherits Rectangle {
+    in property <TransferRow> item;
+    callback delete;
+    height: 48px;
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 1px;
+            HorizontalLayout {
+                spacing: 8px;
+                T {
+                    text: root.item.route;
+                    font-weight: 600;
+                    font-size: 13px;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                T {
+                    text: root.item.amount;
+                    font-weight: 700;
+                    font-size: 13px;
+                }
+            }
+            Muted {
+                text: root.item.date + (root.item.note != "" ? " · " + root.item.note : "");
+                font-size: 11px;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                height: 30px;
+                min-width: 30px;
+                danger: true;
+                has-icon: true;
+                icon: @image-url("../icons/trash.svg");
+                accessible-label: I18n.t("Delete transfer");
+                clicked => {
+                    root.delete();
+                }
+            }
+        }
+    }
+}
+
+export component AccountsPage inherits VerticalLayout {
+    padding: 12px;
+    spacing: 16px;
+    PageHeader {
+        title: I18n.t("Accounts & net worth");
+        subtitle: I18n.t("Bank accounts, cards, cash and what you own in total");
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                text: I18n.t("New account");
+                primary: true;
+                has-icon: true;
+                icon: @image-url("../icons/plus.svg");
+                clicked => {
+                    AccountsData.new();
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 16px;
+        Kpi {
+            label: I18n.t("Net worth");
+            value: AccountsData.net-worth;
+            icon: @image-url("../icons/wallet.svg");
+            tone: Theme.accent;
+        }
+        Kpi {
+            label: I18n.t("Assets");
+            value: AccountsData.assets;
+            icon: @image-url("../icons/arrow-up.svg");
+            tone: Theme.green;
+        }
+        Kpi {
+            label: I18n.t("Liabilities");
+            value: AccountsData.liabilities;
+            icon: @image-url("../icons/arrow-down.svg");
+            tone: Theme.red;
+        }
+    }
+    HorizontalLayout {
+        spacing: 16px;
+        vertical-stretch: 1;
+        Glass {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                T {
+                    text: I18n.t("Net worth, last 12 months");
+                    font-size: 16px;
+                    font-weight: 600;
+                }
+                NetWorthChart {
+                    bars: AccountsData.history;
+                }
+                if AccountsData.unconverted != "": T {
+                    text: AccountsData.unconverted;
+                    color: Theme.orange;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line;
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 4px;
+                        for a in AccountsData.rows: AccountRowView {
+                            account: a;
+                            selected: a.id == AccountsData.selected;
+                            activated => {
+                                AccountsData.select(a.id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ScrollView {
+            width: 380px;
+            VerticalLayout {
+                spacing: 16px;
+                alignment: start;
+                Card {
+                    title: AccountsData.selected >= 0 ? I18n.t("Edit account") : I18n.t("New account");
+                    Muted { text: I18n.t("Name"); }
+                    LineEdit {
+                        text <=> AccountsData.form-name;
+                        placeholder-text: I18n.t("e.g. mBank, Visa card, wallet");
+                    }
+                    Muted { text: I18n.t("Type"); }
+                    ComboBox {
+                        min-height: 44px;
+                        model: AccountsData.kind-names;
+                        current-index <=> AccountsData.form-kind;
+                    }
+                    Muted { text: I18n.t("Opening balance"); }
+                    LineEdit {
+                        text <=> AccountsData.form-opening;
+                        placeholder-text: "0.00";
+                    }
+                    Muted { text: I18n.t("Currency"); }
+                    ComboBox {
+                        min-height: 44px;
+                        model: AccountsData.currency-names;
+                        current-index <=> AccountsData.form-currency;
+                    }
+                    if AccountsData.owner-names.length > 1: Muted { text: I18n.t("Owner"); }
+                    if AccountsData.owner-names.length > 1: ComboBox {
+                        min-height: 44px;
+                        model: AccountsData.owner-names;
+                        current-index <=> AccountsData.form-owner;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        padding-top: 6px;
+                        Btn {
+                            horizontal-stretch: 1;
+                            text: AccountsData.selected >= 0 ? I18n.t("Save changes") : I18n.t("Create account");
+                            primary: true;
+                            has-icon: true;
+                            icon: @image-url("../icons/save.svg");
+                            clicked => {
+                                AccountsData.save();
+                            }
+                        }
+                        if AccountsData.selected >= 0: Btn {
+                            text: AccountsData.form-closed ? I18n.t("Reopen") : I18n.t("Close");
+                            clicked => {
+                                AccountsData.toggle-closed();
+                            }
+                        }
+                        if AccountsData.selected >= 0: Btn {
+                            danger: true;
+                            has-icon: true;
+                            icon: @image-url("../icons/trash.svg");
+                            accessible-label: I18n.t("Delete account");
+                            clicked => {
+                                AccountsData.delete();
+                            }
+                        }
+                    }
+                }
+                Card {
+                    title: I18n.t("Transfer");
+                    subtitle: I18n.t("Move money between your accounts. Not counted as income or spending.");
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 6px;
+                            Muted { text: I18n.t("From"); }
+                            ComboBox {
+                                min-height: 44px;
+                                min-width: 100px;
+                                model: AccountsData.open-names;
+                                current-index <=> AccountsData.tr-from;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 6px;
+                            Muted { text: I18n.t("To"); }
+                            ComboBox {
+                                min-height: 44px;
+                                min-width: 100px;
+                                model: AccountsData.open-names;
+                                current-index <=> AccountsData.tr-to;
+                            }
+                        }
+                    }
+                    Muted { text: I18n.t("Amount"); }
+                    LineEdit {
+                        text <=> AccountsData.tr-amount;
+                        placeholder-text: "0.00";
+                        accepted => {
+                            AccountsData.transfer();
+                        }
+                    }
+                    DateField {
+                        year <=> AccountsData.tr-y;
+                        month <=> AccountsData.tr-m;
+                        day <=> AccountsData.tr-d;
+                        label: AccountsData.date-label(AccountsData.tr-y, AccountsData.tr-m, AccountsData.tr-d, I18n.revision);
+                    }
+                    LineEdit {
+                        text <=> AccountsData.tr-note;
+                        placeholder-text: I18n.t("Note (optional)");
+                    }
+                    Btn {
+                        text: I18n.t("Add transfer");
+                        primary: true;
+                        has-icon: true;
+                        icon: @image-url("../icons/plus.svg");
+                        clicked => {
+                            AccountsData.transfer();
+                        }
+                    }
+                    if AccountsData.transfers.length > 0: Rectangle {
+                        height: 1px;
+                        background: Theme.line;
+                    }
+                    if AccountsData.transfers.length > 0: Muted {
+                        text: I18n.t("Recent transfers");
+                        font-weight: 700;
+                    }
+                    for t in AccountsData.transfers: TransferRowView {
+                        item: t;
+                        delete => {
+                            AccountsData.delete-transfer(t.id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
