@@ -72,15 +72,26 @@ component MemberForm inherits VerticalLayout {
                 HouseholdData.save();
             }
         }
+        // Two clicks: the first asks, the second deletes (it changes past balances).
         if HouseholdData.selected >= 0: Btn {
             danger: true;
-            has-icon: true;
+            has-icon: !root.confirm-delete;
             icon: @image-url("../icons/trash.svg");
+            text: root.confirm-delete ? I18n.t("Delete?") : "";
             accessible-label: I18n.t("Delete person");
             clicked => {
-                HouseholdData.delete();
+                if root.confirm-delete {
+                    root.confirm-delete = false;
+                    HouseholdData.delete();
+                } else {
+                    root.confirm-delete = true;
+                }
             }
         }
+    }
+    property <bool> confirm-delete;
+    changed button-text => {
+        root.confirm-delete = false;
     }
 }
 
